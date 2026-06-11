@@ -6,7 +6,7 @@ apply plugin: 'com.google.devtools.ksp'
 
 android {
     compileSdk 34
-    namespace "code.name.monkey.retromusic"
+    namespace "com.denkata7622.kacenta.music"
 
     defaultConfig {
         minSdk 21
@@ -14,7 +14,7 @@ android {
 
         vectorDrawables.useSupportLibrary = true
 
-        applicationId 'io.github.muntashirakon.Music'
+        applicationId "com.denkata7622.kacenta.music"
         versionCode 10603
         versionName '6.1.0'
 

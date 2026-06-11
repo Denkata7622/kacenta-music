@@ -52,7 +52,7 @@
         app:layout_constraintStart_toEndOf="@+id/icon"
         tools:text="@tools:sample/full_names" />
 
-    <code.name.monkey.retromusic.views.BaselineGridTextView
+    <code.name.monkey.music.views.BaselineGridTextView
         android:id="@+id/text"
         android:layout_width="0dp"
         android:layout_height="wrap_content"

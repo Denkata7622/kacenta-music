@@ -178,7 +178,7 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <activity
-            android:name=".activities.saf.SAFGuideActivity"
+            android:name="com.denkata7622.kacenta.music.activities.saf.SAFGuideActivity"
             android:theme="@style/Theme.Intro" />
 
         <activity
