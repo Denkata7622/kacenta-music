@@ -179,6 +179,7 @@ class TinyPlayerFragment : AbsPlayerFragment(R.layout.fragment_tiny_player),
     }
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
+        binding.progressBar.isEnabled = MusicPlayerRemote.isCurrentTrackSeekable
         binding.progressBar.max = total
 
         if (isDragEnabled) {
@@ -211,7 +212,7 @@ class TinyPlayerFragment : AbsPlayerFragment(R.layout.fragment_tiny_player),
                 GestureDetector.SimpleOnGestureListener() {
 
                 override fun onLongPress(e: MotionEvent) {
-                    if (abs(e.y - initialY) <= 2) {
+                    if (MusicPlayerRemote.isCurrentTrackSeekable && abs(e.y - initialY) <= 2) {
                         vibrate()
                         isDragEnabled = true
                         binding.progressBar.parent.requestDisallowInterceptTouchEvent(true)
@@ -221,7 +222,7 @@ class TinyPlayerFragment : AbsPlayerFragment(R.layout.fragment_tiny_player),
                 }
 
                 override fun onFling(
-                    e1: MotionEvent,
+                    e1: MotionEvent?,
                     e2: MotionEvent,
                     velocityX: Float,
                     velocityY: Float
@@ -252,15 +253,16 @@ class TinyPlayerFragment : AbsPlayerFragment(R.layout.fragment_tiny_player),
                 MotionEvent.ACTION_UP,
                 MotionEvent.ACTION_CANCEL -> {
                     progressViewUpdateHelper.start()
-                    if (isDragEnabled) {
+                    if (isDragEnabled && MusicPlayerRemote.isCurrentTrackSeekable) {
                         MusicPlayerRemote.seekTo(progress)
                         isDragEnabled = false
                         return true
                     }
+                    isDragEnabled = false
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    if (isDragEnabled) {
+                    if (isDragEnabled && MusicPlayerRemote.isCurrentTrackSeekable) {
                         val diffY = (initialY - event.y).toInt()
                         progress =
                             initialProgress + diffY * (binding.progressBar.max / displayHeight) // Multiplier

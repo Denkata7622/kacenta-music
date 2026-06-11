@@ -14,6 +14,7 @@
  */
 package code.name.monkey.retromusic
 
+import android.os.Build
 import android.app.Application
 import androidx.preference.PreferenceManager
 import cat.ereza.customactivityoncrash.config.CaocConfig
@@ -25,6 +26,8 @@ import code.name.monkey.retromusic.appshortcuts.DynamicShortcutManager
 import code.name.monkey.retromusic.helper.WallpaperAccentManager
 import org.koin.android.ext.koin.androidContext
 import org.koin.core.context.startKoin
+import org.koin.androidx.workmanager.koin.workManagerFactory
+import timber.log.Timber
 
 class App : Application() {
 
@@ -33,9 +36,14 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        if (BuildConfig.DEBUG) {
+            Timber.plant(Timber.DebugTree())
+            Timber.d("App started on ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.SDK_INT}")
+        }
 
         startKoin {
             androidContext(this@App)
+            workManagerFactory()
             modules(appModules)
         }
         // default theme

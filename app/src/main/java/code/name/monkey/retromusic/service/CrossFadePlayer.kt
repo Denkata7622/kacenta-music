@@ -2,366 +2,377 @@ package code.name.monkey.retromusic.service
 
 import android.animation.Animator
 import android.content.Context
-import android.media.MediaPlayer
-import android.media.PlaybackParams
-import android.os.PowerManager
-import code.name.monkey.appthemehelper.util.VersionUtils.hasMarshmallow
+import android.media.AudioDeviceInfo
+import android.os.Build
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.extensions.showToast
 import code.name.monkey.retromusic.extensions.uri
-import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.model.Song
+import code.name.monkey.retromusic.replaygain.ReplayGainAudioProcessor
 import code.name.monkey.retromusic.service.AudioFader.Companion.createFadeAnimator
+import code.name.monkey.retromusic.service.playback.DecoderFallbackPolicy
+import code.name.monkey.retromusic.service.playback.ExoPlayerFactory
 import code.name.monkey.retromusic.service.playback.Playback.PlaybackCallbacks
+import code.name.monkey.retromusic.service.playback.PlaybackAudioFormat
+import code.name.monkey.retromusic.service.playback.PlaybackTrackConfiguration
+import code.name.monkey.retromusic.service.playback.inspectAudioMime
+import code.name.monkey.retromusic.service.playback.selectedAudioFormat
 import code.name.monkey.retromusic.util.PreferenceUtil
-import code.name.monkey.retromusic.util.logE
-import kotlinx.coroutines.*
+import com.google.android.exoplayer2.ExoPlayer
+import com.google.android.exoplayer2.MediaItem
+import com.google.android.exoplayer2.PlaybackException
+import com.google.android.exoplayer2.PlaybackParameters
+import com.google.android.exoplayer2.Player
+import com.google.android.exoplayer2.SeekParameters
+import com.google.android.exoplayer2.Tracks
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import timber.log.Timber
 
-/** @author Prathamesh M */
-
-/*
-* To make Crossfade work we need two MediaPlayer's
-* Basically, we switch back and forth between those two mp's
-* e.g. When song is about to end (Reaches Crossfade duration) we let current mediaplayer
-* play but with decreasing volume and start the player with the next song with increasing volume
-* and vice versa for upcoming song and so on.
-*/
 class CrossFadePlayer(context: Context) : LocalPlayback(context) {
-
-    private var currentPlayer: CurrentPlayer = CurrentPlayer.NOT_SET
-    private var player1 = MediaPlayer()
-    private var player2 = MediaPlayer()
-    private var durationListener = DurationListener()
-    private var mIsInitialized = false
-    private var hasDataSource: Boolean = false /* Whether first player has DataSource */
-    private var nextDataSource:String? = null
+    private val playerFactory = ExoPlayerFactory(context)
+    private var currentProcessor = ReplayGainAudioProcessor()
+    private var nextProcessor = ReplayGainAudioProcessor()
+    private var useSoftwareDecoderFallback = playerFactory.shouldUseSoftwareDecoderFallback
+    private var decoderRecoveryAttempted = false
+    private var preferredAudioDevice: AudioDeviceInfo? = null
+    private var currentTrackSeekable = true
+    private var currentPlayer = createPlayer(currentProcessor)
+    private var nextPlayer = createPlayer(nextProcessor)
+    private val scope = CoroutineScope(Job() + Dispatchers.Main)
+    private var durationJob: Job? = null
+    private var nextDataSource: String? = null
+    private var nextPrepared = false
+    private var prepareCompletion: ((Boolean) -> Unit)? = null
     private var crossFadeAnimator: Animator? = null
-    override var callbacks: PlaybackCallbacks? = null
+    private var currentConfiguration = PlaybackTrackConfiguration.Default
+    private var nextConfiguration: PlaybackTrackConfiguration? = null
     private var crossFadeDuration = PreferenceUtil.crossFadeDuration
-    var isCrossFading = false
 
-    init {
-        player1.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-        player2.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-        currentPlayer = CurrentPlayer.PLAYER_ONE
+    override var callbacks: PlaybackCallbacks? = null
+    override var isInitialized = false
+        private set
+    override var currentAudioFormat: PlaybackAudioFormat? = null
+        private set
+    override val isCurrentTrackSeekable: Boolean
+        get() = currentTrackSeekable
+    var isCrossFading = false
+        private set
+
+    private fun createPlayer(processor: ReplayGainAudioProcessor): ExoPlayer = playerFactory.create(
+        processor,
+        forceSoftwareDecoderFallback = useSoftwareDecoderFallback,
+    ).apply {
+        playbackParameters = PlaybackParameters(PreferenceUtil.playbackSpeed, PreferenceUtil.playbackPitch)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            setPreferredAudioDevice(preferredAudioDevice)
+        }
+        setSeekParameters(currentSeekParameters())
+        addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (this@apply == currentPlayer) {
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            isInitialized = true
+                            updateAudioFormat()
+                            prepareCompletion?.invoke(true)
+                            prepareCompletion = null
+                        }
+                        Player.STATE_ENDED -> if (!isCrossFading) callbacks?.onTrackEnded()
+                    }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                handlePlayerError(this@apply, error)
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (this@apply == currentPlayer) updateAudioFormat()
+            }
+        })
     }
 
     override fun start(): Boolean {
         super.start()
-        durationListener.start()
-        resumeFade()
-        return try {
-            getCurrentPlayer()?.start()
-            if (isCrossFading) {
-                getNextPlayer()?.start()
-            }
-            true
-        } catch (e: IllegalStateException) {
-            e.printStackTrace()
-            false
-        }
+        startDurationListener()
+        currentPlayer.play()
+        if (isCrossFading) nextPlayer.play()
+        crossFadeAnimator?.resume()
+        return true
     }
 
     override fun release() {
-        stop()
-        cancelFade()
-        getCurrentPlayer()?.release()
-        getNextPlayer()?.release()
-        durationListener.cancel()
+        super.stop()
+        crossFadeAnimator?.cancel()
+        durationJob?.cancel()
+        scope.cancel()
+        currentPlayer.release()
+        nextPlayer.release()
     }
 
     override fun stop() {
         super.stop()
-        getCurrentPlayer()?.reset()
-        mIsInitialized = false
+        crossFadeAnimator?.cancel()
+        durationJob?.cancel()
+        currentPlayer.stop()
+        currentPlayer.clearMediaItems()
+        nextPlayer.stop()
+        nextPlayer.clearMediaItems()
+        nextPrepared = false
+        isInitialized = false
+        currentTrackSeekable = true
+        updateAudioFormat(null)
     }
 
     override fun pause(): Boolean {
         super.pause()
-        durationListener.stop()
-        pauseFade()
-        getCurrentPlayer()?.let {
-            if (it.isPlaying) {
-                it.pause()
-            }
-        }
-        getNextPlayer()?.let {
-            if (it.isPlaying) {
-                it.pause()
-            }
-        }
+        durationJob?.cancel()
+        crossFadeAnimator?.pause()
+        currentPlayer.pause()
+        nextPlayer.pause()
         return true
     }
 
     override fun seek(whereto: Int, force: Boolean): Int {
-        if (force) {
-            endFade()
+        if (!currentTrackSeekable) {
+            Timber.w("Ignoring seek on non-seekable mislabeled FLAC track")
+            return position().coerceAtLeast(0)
         }
-        getNextPlayer()?.stop()
-        return try {
-            getCurrentPlayer()?.seekTo(whereto)
-            whereto
-        } catch (e: java.lang.IllegalStateException) {
-            e.printStackTrace()
-            -1
-        }
+        if (force) crossFadeAnimator?.end()
+        nextPlayer.stop()
+        nextPrepared = false
+        currentPlayer.seekTo(whereto.toLong())
+        return whereto
     }
 
     override fun setVolume(vol: Float): Boolean {
-        cancelFade()
-        return try {
-            getCurrentPlayer()?.setVolume(vol, vol)
-            true
-        } catch (e: IllegalStateException) {
-            e.printStackTrace()
-            false
-        }
+        crossFadeAnimator?.cancel()
+        currentPlayer.volume = vol
+        return true
     }
 
-    override val isInitialized: Boolean
-        get() = mIsInitialized
-
     override val isPlaying: Boolean
-        get() = mIsInitialized && getCurrentPlayer()?.isPlaying == true
+        get() = isInitialized && currentPlayer.isPlaying
 
-    override fun setDataSource(
-        song: Song,
-        force: Boolean,
-        completion: (success: Boolean) -> Unit,
-    ) {
-        if (force) hasDataSource = false
-        mIsInitialized = false
-        /* We've already set DataSource if initialized is true in setNextDataSource */
-        if (!hasDataSource) {
-            getCurrentPlayer()?.let {
-                setDataSourceImpl(it, song.uri.toString()) { success ->
-                    mIsInitialized = success
-                    completion(success)
-                }
-            }
-            hasDataSource = true
-        } else {
+    override fun setDataSource(song: Song, force: Boolean, completion: (success: Boolean) -> Unit) {
+        if (!force && isInitialized) {
             completion(true)
-            mIsInitialized = true
+            return
         }
+        if (force) {
+            crossFadeAnimator?.cancel()
+            crossFadeAnimator = null
+            durationJob?.cancel()
+            nextPlayer.stop()
+            nextPlayer.clearMediaItems()
+            nextPlayer.volume = 1f
+            nextDataSource = null
+            nextPrepared = false
+            isCrossFading = false
+            currentPlayer.volume = 1f
+        }
+        isInitialized = false
+        decoderRecoveryAttempted = false
+        prepareCompletion = completion
+        updateAudioFormat(null)
+        val mimeInspection = inspectAudioMime(song)
+        currentTrackSeekable = mimeInspection.isSeekable
+        currentPlayer.setSeekParameters(currentSeekParameters())
+        nextPlayer.setSeekParameters(currentSeekParameters())
+        if (!currentTrackSeekable) {
+            context.showToast(R.string.mislabeled_audio_file_seeking_disabled)
+        }
+        currentPlayer.setMediaItem(MediaItem.fromUri(song.uri))
+        currentPlayer.prepare()
     }
 
     override fun setNextDataSource(path: String?) {
-        // Store the next song path in nextDataSource, we'll need this just in case
-        // if the user closes the app, then we can't get the nextSong from musicService
-        // As MusicPlayerRemote won't have access to the musicService
         nextDataSource = path
+        nextPrepared = false
+    }
+
+    override fun configureCurrentTrack(configuration: PlaybackTrackConfiguration) {
+        currentConfiguration = configuration
+        allowDucking = !configuration.bitPerfect
+        currentProcessor.setGain(
+            enabled = configuration.replayGainEnabled,
+            bitPerfect = configuration.bitPerfect,
+            gainDb = configuration.replayGainDb,
+            truePeakDb = configuration.truePeakDb,
+        )
+    }
+
+    override fun configureNextTrack(configuration: PlaybackTrackConfiguration?) {
+        nextConfiguration = configuration
+        if (!isCrossFading) applyNextConfiguration()
+    }
+
+    private fun applyNextConfiguration() {
+        val value = nextConfiguration ?: PlaybackTrackConfiguration.Default
+        nextProcessor.setGain(
+            enabled = value.replayGainEnabled,
+            bitPerfect = value.bitPerfect,
+            gainDb = value.replayGainDb,
+            truePeakDb = value.truePeakDb,
+        )
+    }
+
+    override fun setPreferredAudioDevice(device: AudioDeviceInfo?) {
+        preferredAudioDevice = device
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            currentPlayer.setPreferredAudioDevice(device)
+            nextPlayer.setPreferredAudioDevice(device)
+        }
     }
 
     override fun setAudioSessionId(sessionId: Int): Boolean {
-        return try {
-            getCurrentPlayer()?.audioSessionId = sessionId
-            true
-        } catch (e: IllegalArgumentException) {
-            e.printStackTrace()
-            false
-        } catch (e: IllegalStateException) {
-            e.printStackTrace()
-            false
-        }
+        currentPlayer.audioSessionId = sessionId
+        nextPlayer.audioSessionId = sessionId
+        return true
     }
 
     override val audioSessionId: Int
-        get() = getCurrentPlayer()?.audioSessionId!!
+        get() = currentPlayer.audioSessionId
 
-    /**
-     * Gets the duration of the file.
-     *
-     * @return The duration in milliseconds
-     */
-    override fun duration(): Int {
-        return if (!mIsInitialized) {
-            -1
-        } else try {
-            getCurrentPlayer()?.duration!!
-        } catch (e: IllegalStateException) {
-            e.printStackTrace()
-            -1
-        }
-    }
+    override fun duration(): Int = currentPlayer.duration.toPlaybackInt()
 
-    /**
-     * Gets the current position in audio.
-     * @return The position in milliseconds
-     */
-    override fun position(): Int {
-        return if (!mIsInitialized) {
-            -1
-        } else try {
-            getCurrentPlayer()?.currentPosition!!
-        } catch (e: IllegalStateException) {
-            e.printStackTrace()
-            -1
-        }
-    }
-
-    override fun onCompletion(mp: MediaPlayer?) {
-        if (mp == getCurrentPlayer()) {
-            callbacks?.onTrackEnded()
-        }
-    }
-
-    private fun getCurrentPlayer(): MediaPlayer? {
-        return when (currentPlayer) {
-            CurrentPlayer.PLAYER_ONE -> {
-                player1
-            }
-            CurrentPlayer.PLAYER_TWO -> {
-                player2
-            }
-            CurrentPlayer.NOT_SET -> {
-                null
-            }
-        }
-    }
-
-    private fun getNextPlayer(): MediaPlayer? {
-        return when (currentPlayer) {
-            CurrentPlayer.PLAYER_ONE -> {
-                player2
-            }
-            CurrentPlayer.PLAYER_TWO -> {
-                player1
-            }
-            CurrentPlayer.NOT_SET -> {
-                null
-            }
-        }
-    }
-
-    private fun crossFade(fadeInMp: MediaPlayer, fadeOutMp: MediaPlayer) {
-        isCrossFading = true
-        crossFadeAnimator = createFadeAnimator(context, fadeInMp, fadeOutMp) {
-            crossFadeAnimator = null
-            durationListener.start()
-            isCrossFading = false
-        }
-        crossFadeAnimator?.start()
-    }
-
-    private fun endFade() {
-        crossFadeAnimator?.end()
-        crossFadeAnimator = null
-    }
-
-    private fun cancelFade() {
-        crossFadeAnimator?.cancel()
-        crossFadeAnimator = null
-    }
-
-    private fun pauseFade() {
-        crossFadeAnimator?.pause()
-    }
-
-    private fun resumeFade() {
-        if (crossFadeAnimator?.isPaused == true) {
-            crossFadeAnimator?.resume()
-        }
-    }
-
-    override fun onError(mp: MediaPlayer?, what: Int, extra: Int): Boolean {
-        mIsInitialized = false
-        mp?.release()
-        player1 = MediaPlayer()
-        player2 = MediaPlayer()
-        mIsInitialized = true
-        mp?.setWakeMode(context, PowerManager.PARTIAL_WAKE_LOCK)
-        context.showToast(R.string.unplayable_file)
-        logE(what.toString() + extra)
-        return false
-    }
-
-    enum class CurrentPlayer {
-        PLAYER_ONE,
-        PLAYER_TWO,
-        NOT_SET
-    }
-
-    inner class DurationListener : CoroutineScope by crossFadeScope() {
-
-        private var job: Job? = null
-
-        fun start() {
-            job?.cancel()
-            job = launch {
-                while (isActive) {
-                    delay(250)
-                    onDurationUpdated(position(), duration())
-                }
-            }
-        }
-
-        fun stop() {
-            job?.cancel()
-        }
-    }
-
-    fun onDurationUpdated(progress: Int, total: Int) {
-        if (total > 0 && (total - progress).div(1000) == crossFadeDuration) {
-            getNextPlayer()?.let { player ->
-                val nextSong = MusicPlayerRemote.nextSong
-                // Switch to other player (Crossfade) only if next song exists
-                // If we get an empty song it's can be because the app was cleared from background
-                // And MusicPlayerRemote don't have access to MusicService
-                if (nextSong != null && nextSong != Song.emptySong) {
-                    nextDataSource = null
-                    setDataSourceImpl(player, nextSong.uri.toString()) { success ->
-                        if (success) switchPlayer()
-                    }
-
-                }
-                // So we have to use the previously stored nextDataSource value
-                else if (!nextDataSource.isNullOrEmpty()) {
-                    setDataSourceImpl(player, nextDataSource!!) { success ->
-                        if (success) switchPlayer()
-                        nextDataSource = null
-                    }
-                }
-            }
-        }
-    }
-
-    private fun switchPlayer() {
-        getNextPlayer()?.start()
-        crossFade(getNextPlayer()!!, getCurrentPlayer()!!)
-        currentPlayer =
-            if (currentPlayer == CurrentPlayer.PLAYER_ONE || currentPlayer == CurrentPlayer.NOT_SET) {
-                CurrentPlayer.PLAYER_TWO
-            } else {
-                CurrentPlayer.PLAYER_ONE
-            }
-        callbacks?.onTrackEndedWithCrossfade()
-    }
+    override fun position(): Int = currentPlayer.currentPosition.toPlaybackInt()
 
     override fun setCrossFadeDuration(duration: Int) {
         crossFadeDuration = duration
     }
 
     override fun setPlaybackSpeedPitch(speed: Float, pitch: Float) {
-        getCurrentPlayer()?.setPlaybackSpeedPitch(speed, pitch)
-        if (getNextPlayer()?.isPlaying == true) {
-            getNextPlayer()?.setPlaybackSpeedPitch(speed, pitch)
+        currentPlayer.playbackParameters = PlaybackParameters(speed, pitch)
+        nextPlayer.playbackParameters = PlaybackParameters(speed, pitch)
+    }
+
+    private fun startDurationListener() {
+        durationJob?.cancel()
+        durationJob = scope.launch {
+            while (isActive) {
+                delay(200)
+                val remaining = duration() - position()
+                if (!nextPrepared && crossFadeDuration > 0 && remaining in 1..(crossFadeDuration * 1000)) {
+                    prepareAndCrossFade()
+                }
+            }
         }
     }
 
-    companion object {
-        val TAG: String = CrossFadePlayer::class.java.simpleName
+    private fun prepareAndCrossFade() {
+        val path = nextDataSource ?: return
+        nextPrepared = true
+        nextPlayer.setMediaItem(MediaItem.fromUri(path))
+        nextPlayer.volume = 0f
+        nextPlayer.prepare()
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    nextPlayer.removeListener(this)
+                    switchPlayers()
+                }
+            }
+        }
+        nextPlayer.addListener(listener)
     }
-}
 
-internal fun crossFadeScope(): CoroutineScope = CoroutineScope(Job() + Dispatchers.Default)
+    private fun switchPlayers() {
+        isCrossFading = true
+        val fadingOutPlayer = currentPlayer
+        currentPlayer = nextPlayer
+        nextPlayer = fadingOutPlayer
+        val oldProcessor = currentProcessor
+        currentProcessor = nextProcessor
+        nextProcessor = oldProcessor
+        currentConfiguration = nextConfiguration ?: PlaybackTrackConfiguration.Default
+        nextConfiguration = null
+        nextDataSource = null
+        nextPrepared = false
 
-fun MediaPlayer.setPlaybackSpeedPitch(speed: Float, pitch: Float) {
-    if (hasMarshmallow()) {
-        val wasPlaying = isPlaying
-        playbackParams = PlaybackParams().setSpeed(speed).setPitch(pitch)
-        if (!wasPlaying) {
-            pause()
+        currentPlayer.play()
+        updateAudioFormat()
+        crossFadeAnimator = createFadeAnimator(context, currentPlayer, nextPlayer, crossFadeDuration) {
+            nextPlayer.stop()
+            nextPlayer.clearMediaItems()
+            nextPlayer.volume = 1f
+            isCrossFading = false
+            crossFadeAnimator = null
+            applyNextConfiguration()
+            startDurationListener()
+        }
+        crossFadeAnimator?.start()
+        callbacks?.onTrackEndedWithCrossfade()
+    }
+
+    private fun handlePlayerError(failedPlayer: ExoPlayer, error: PlaybackException) {
+        Timber.e(error, "Crossfade ExoPlayer failure: %s", error.errorCodeName)
+        if (DecoderFallbackPolicy.isDecoderError(error) && recoverWithSoftwareDecoderFallback()) {
+            return
+        }
+        if (failedPlayer == currentPlayer) {
+            isInitialized = false
+            prepareCompletion?.invoke(false)
+            prepareCompletion = null
+            context.showToast(R.string.unplayable_file)
+        } else {
+            failedPlayer.stop()
+            failedPlayer.clearMediaItems()
+            nextPrepared = false
         }
     }
+
+    private fun recoverWithSoftwareDecoderFallback(): Boolean {
+        val mediaItem = currentPlayer.currentMediaItem ?: return false
+        if (decoderRecoveryAttempted) return false
+        decoderRecoveryAttempted = true
+        useSoftwareDecoderFallback = true
+
+        val position = currentPlayer.currentPosition.coerceAtLeast(0L)
+        val playWhenReady = currentPlayer.playWhenReady
+        val volume = currentPlayer.volume
+        val parameters = currentPlayer.playbackParameters
+
+        crossFadeAnimator?.cancel()
+        crossFadeAnimator = null
+        durationJob?.cancel()
+        currentPlayer.release()
+        nextPlayer.release()
+        currentPlayer = createPlayer(currentProcessor)
+        nextPlayer = createPlayer(nextProcessor)
+        nextPrepared = false
+        isCrossFading = false
+        isInitialized = false
+
+        currentPlayer.apply {
+            setMediaItem(mediaItem)
+            this.volume = volume
+            playbackParameters = parameters
+            setSeekParameters(currentSeekParameters())
+            prepare()
+            seekTo(position)
+            this.playWhenReady = playWhenReady
+        }
+        Timber.w("Recreated crossfade players with software FLAC decoder fallback")
+        return true
+    }
+
+    private fun currentSeekParameters(): SeekParameters {
+        return if (currentTrackSeekable) SeekParameters.DEFAULT else SeekParameters.CLOSEST_SYNC
+    }
+
+    private fun updateAudioFormat(audioFormat: PlaybackAudioFormat? = currentPlayer.selectedAudioFormat()) {
+        if (currentAudioFormat == audioFormat) return
+        currentAudioFormat = audioFormat
+        callbacks?.onAudioFormatChanged()
+    }
+
+    private fun Long.toPlaybackInt(): Int =
+        if (!isInitialized || this < 0) -1 else coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
 }

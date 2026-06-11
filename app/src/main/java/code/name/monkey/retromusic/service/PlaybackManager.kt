@@ -3,8 +3,10 @@ package code.name.monkey.retromusic.service
 import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
+import android.media.AudioDeviceInfo
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.service.playback.Playback
+import code.name.monkey.retromusic.service.playback.PlaybackTrackConfiguration
 import code.name.monkey.retromusic.util.PreferenceUtil
 
 
@@ -12,6 +14,8 @@ class PlaybackManager(val context: Context) {
 
     var playback: Playback? = null
     private var playbackLocation = PlaybackLocation.LOCAL
+    private var currentConfiguration = PlaybackTrackConfiguration.Default
+    private var callbacks: Playback.PlaybackCallbacks? = null
 
     val isLocalPlayback get() = playbackLocation == PlaybackLocation.LOCAL
 
@@ -33,11 +37,15 @@ class PlaybackManager(val context: Context) {
     val isPlaying: Boolean
         get() = playback != null && playback!!.isPlaying
 
+    val isCurrentTrackSeekable: Boolean
+        get() = playback?.isCurrentTrackSeekable ?: true
+
     init {
         playback = createLocalPlayback()
     }
 
     fun setCallbacks(callbacks: Playback.PlaybackCallbacks) {
+        this.callbacks = callbacks
         playback?.callbacks = callbacks
     }
 
@@ -46,9 +54,11 @@ class PlaybackManager(val context: Context) {
             if (!playback!!.isInitialized) {
                 onNotInitialized()
             } else {
-                openAudioEffectSession()
+                if (!currentConfiguration.bitPerfect) openAudioEffectSession()
                 if (playbackLocation == PlaybackLocation.LOCAL) {
-                    if (playback is CrossFadePlayer) {
+                    if (currentConfiguration.bitPerfect) {
+                        playback?.setVolume(1f)
+                    } else if (playback is CrossFadePlayer) {
                         if (!(playback as CrossFadePlayer).isCrossFading) {
                             AudioFader.startFadeAnimator(playback!!, true)
                         }
@@ -63,7 +73,7 @@ class PlaybackManager(val context: Context) {
 
     fun pause(force: Boolean, onPause: () -> Unit) {
         if (playback != null && playback!!.isPlaying) {
-            if (force) {
+            if (force || currentConfiguration.bitPerfect) {
                 playback?.pause()
                 closeAudioEffectSession()
                 onPause()
@@ -92,6 +102,26 @@ class PlaybackManager(val context: Context) {
         playback?.setNextDataSource(trackUri)
     }
 
+    fun configureCurrentTrack(configuration: PlaybackTrackConfiguration): Boolean {
+        val requiresRebuild = currentConfiguration.bitPerfect != configuration.bitPerfect
+        currentConfiguration = configuration
+        if (requiresRebuild) {
+            playback?.release()
+            playback = createLocalPlayback()
+            callbacks?.let { playback?.callbacks = it }
+        }
+        playback?.configureCurrentTrack(configuration)
+        return requiresRebuild
+    }
+
+    fun configureNextTrack(configuration: PlaybackTrackConfiguration?) {
+        playback?.configureNextTrack(configuration)
+    }
+
+    fun setPreferredAudioDevice(device: AudioDeviceInfo?) {
+        playback?.setPreferredAudioDevice(device)
+    }
+
     fun setCrossFadeDuration(duration: Int) {
         playback?.setCrossFadeDuration(duration)
     }
@@ -103,14 +133,15 @@ class PlaybackManager(val context: Context) {
     fun maybeSwitchToCrossFade(crossFadeDuration: Int): Boolean {
         /* Switch to MultiPlayer if CrossFade duration is 0 and
                 Playback is not an instance of MultiPlayer */
-        if (playback !is MultiPlayer && crossFadeDuration == 0) {
+        val effectiveDuration = if (currentConfiguration.bitPerfect) 0 else crossFadeDuration
+        if (playback !is MultiPlayer && effectiveDuration == 0) {
             if (playback != null) {
                 playback?.release()
             }
             playback = null
-            playback = MultiPlayer(context)
+            playback = MultiPlayer(context, currentConfiguration)
             return true
-        } else if (playback !is CrossFadePlayer && crossFadeDuration > 0) {
+        } else if (playback !is CrossFadePlayer && effectiveDuration > 0) {
             if (playback != null) {
                 playback?.release()
             }
@@ -128,6 +159,7 @@ class PlaybackManager(val context: Context) {
     }
 
     private fun openAudioEffectSession() {
+        if (currentConfiguration.bitPerfect) return
         val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
         intent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
         intent.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
@@ -164,15 +196,19 @@ class PlaybackManager(val context: Context) {
 
     private fun createLocalPlayback(): Playback {
         // Set MultiPlayer when crossfade duration is 0 i.e. off
-        return if (PreferenceUtil.crossFadeDuration == 0) {
-            MultiPlayer(context)
+        return if (currentConfiguration.bitPerfect || PreferenceUtil.crossFadeDuration == 0) {
+            MultiPlayer(context, currentConfiguration)
         } else {
-            CrossFadePlayer(context)
+            CrossFadePlayer(context).also { it.configureCurrentTrack(currentConfiguration) }
         }
     }
 
     fun setPlaybackSpeedPitch(playbackSpeed: Float, playbackPitch: Float) {
-        playback?.setPlaybackSpeedPitch(playbackSpeed, playbackPitch)
+        if (currentConfiguration.bitPerfect) {
+            playback?.setPlaybackSpeedPitch(1f, 1f)
+        } else {
+            playback?.setPlaybackSpeedPitch(playbackSpeed, playbackPitch)
+        }
     }
 }
 

@@ -125,6 +125,7 @@ class SleepTimerDialog : DialogFragment() {
                     PreferenceUtil.isSleepTimerFinishMusic = shouldFinishLastSong.isChecked
                     val minutes = seekArcProgress
                     val pi = makeTimerPendingIntent(PendingIntent.FLAG_CANCEL_CURRENT)
+                        ?: return@setPositiveButton
                     val nextSleepTimerElapsedTime =
                         SystemClock.elapsedRealtime() + minutes * 60 * 1000
                     PreferenceUtil.nextSleepTimerElapsedRealTime = nextSleepTimerElapsedTime.toInt()

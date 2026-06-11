@@ -561,8 +561,9 @@ class GradientPlayerFragment : AbsPlayerFragment(R.layout.fragment_gradient_play
 
     private fun setUpProgressSlider() {
         val progressSlider = binding.playbackControlsFragment.progressSlider
+        progressSlider.isEnabled = MusicPlayerRemote.isCurrentTrackSeekable
         progressSlider.addOnChangeListener(Slider.OnChangeListener { _, value, fromUser ->
-            if (fromUser) {
+            if (fromUser && MusicPlayerRemote.isCurrentTrackSeekable) {
                 onUpdateProgressViews(
                     value.toInt(),
                     MusicPlayerRemote.songDurationMillis
@@ -575,7 +576,9 @@ class GradientPlayerFragment : AbsPlayerFragment(R.layout.fragment_gradient_play
             }
 
             override fun onStopTrackingTouch(slider: Slider) {
-                MusicPlayerRemote.seekTo(slider.value.toInt())
+                if (MusicPlayerRemote.isCurrentTrackSeekable) {
+                    MusicPlayerRemote.seekTo(slider.value.toInt())
+                }
                 progressViewUpdateHelper.start()
             }
         })
@@ -583,6 +586,7 @@ class GradientPlayerFragment : AbsPlayerFragment(R.layout.fragment_gradient_play
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
         val progressSlider = binding.playbackControlsFragment.progressSlider
+        progressSlider.isEnabled = MusicPlayerRemote.isCurrentTrackSeekable
         progressSlider.valueTo = total.toFloat()
 
         progressSlider.value =

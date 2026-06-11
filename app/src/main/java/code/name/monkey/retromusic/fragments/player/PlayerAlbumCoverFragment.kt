@@ -23,7 +23,9 @@ import android.view.View
 import androidx.annotation.ColorInt
 import androidx.core.animation.doOnEnd
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.preference.PreferenceManager
 import androidx.viewpager.widget.ViewPager
 import code.name.monkey.appthemehelper.util.ColorUtil
@@ -42,16 +44,18 @@ import code.name.monkey.retromusic.fragments.base.goToLyrics
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.helper.MusicProgressViewUpdateHelper
 import code.name.monkey.retromusic.lyrics.CoverLrcView
+import code.name.monkey.retromusic.lyrics.LyricsViewModel
 import code.name.monkey.retromusic.model.lyrics.Lyrics
 import code.name.monkey.retromusic.transform.CarousalPagerTransformer
 import code.name.monkey.retromusic.transform.ParallaxPagerTransformer
 import code.name.monkey.retromusic.util.CoverLyricsType
-import code.name.monkey.retromusic.util.LyricUtil
 import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.util.color.MediaNotificationProcessor
-import kotlinx.coroutines.Dispatchers
+import code.name.monkey.retromusic.util.color.DynamicAlbumColorController
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import org.koin.android.ext.android.inject
+import org.koin.androidx.viewmodel.ext.android.viewModel
 
 class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_player_album_cover),
     ViewPager.OnPageChangeListener, MusicProgressViewUpdateHelper.Callback,
@@ -75,6 +79,8 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
     private val lrcView: CoverLrcView get() = binding.lyricsView
 
     var lyrics: Lyrics? = null
+    private val lyricsViewModel: LyricsViewModel by viewModel()
+    private val dynamicAlbumColorController: DynamicAlbumColorController by inject()
 
     fun removeSlideEffect() {
         val transformer = ParallaxPagerTransformer(R.id.player_image)
@@ -85,24 +91,7 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
     }
 
     private fun updateLyrics() {
-        val song = MusicPlayerRemote.currentSong
-        lifecycleScope.launch(Dispatchers.IO) {
-            val lrcFile = LyricUtil.getSyncedLyricsFile(song)
-            if (lrcFile != null) {
-                binding.lyricsView.loadLrc(lrcFile)
-            } else {
-                val embeddedLyrics = LyricUtil.getEmbeddedSyncedLyrics(song.data)
-                if (embeddedLyrics != null) {
-                    binding.lyricsView.loadLrc(embeddedLyrics)
-                } else {
-                    withContext(Dispatchers.Main) {
-                        binding.lyricsView.reset()
-                        binding.lyricsView.setLabel(context?.getString(R.string.no_lyrics_found))
-                    }
-                }
-            }
-        }
-
+        lyricsViewModel.load(MusicPlayerRemote.currentSong)
     }
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
@@ -114,7 +103,8 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
         super.onViewCreated(view, savedInstanceState)
         _binding = FragmentPlayerAlbumCoverBinding.bind(view)
         setupViewPager()
-        progressViewUpdateHelper = MusicProgressViewUpdateHelper(this, 500, 1000)
+        progressViewUpdateHelper = MusicProgressViewUpdateHelper(this, 200, 200)
+        observeLyrics()
         maybeInitLyrics()
         lrcView.apply {
             setDraggable(true) { time ->
@@ -124,6 +114,21 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
             }
             setOnClickListener {
                 goToLyrics(requireActivity())
+            }
+        }
+    }
+
+    private fun observeLyrics() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                lyricsViewModel.lyrics.collectLatest { entity ->
+                    if (entity?.synchronized == true) {
+                        binding.lyricsView.loadLrc(entity.content)
+                    } else {
+                        binding.lyricsView.reset()
+                        binding.lyricsView.setLabel(context?.getString(R.string.no_lyrics_found))
+                    }
+                }
             }
         }
     }
@@ -275,7 +280,8 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
 
 
     private fun notifyColorChange(color: MediaNotificationProcessor) {
-        callbacks?.onColorChanged(color)
+        val effectiveColor = dynamicAlbumColorController.resolve(requireContext(), color)
+        callbacks?.onColorChanged(effectiveColor)
         val primaryColor = MaterialValueHelper.getPrimaryTextColor(
             requireContext(),
             surfaceColor().isColorLight
@@ -287,11 +293,11 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
 
         when (PreferenceUtil.nowPlayingScreen) {
             Flat, Normal, Material -> if (PreferenceUtil.isAdaptiveColor) {
-                setLRCViewColors(color.primaryTextColor, color.secondaryTextColor)
+                setLRCViewColors(effectiveColor.primaryTextColor, effectiveColor.secondaryTextColor)
             } else {
                 setLRCViewColors(primaryColor, secondaryColor)
             }
-            Color, Classic -> setLRCViewColors(color.primaryTextColor, color.secondaryTextColor)
+            Color, Classic -> setLRCViewColors(effectiveColor.primaryTextColor, effectiveColor.secondaryTextColor)
             Blur -> setLRCViewColors(Color.WHITE, ColorUtil.withAlpha(Color.WHITE, 0.5f))
             else -> setLRCViewColors(primaryColor, secondaryColor)
         }

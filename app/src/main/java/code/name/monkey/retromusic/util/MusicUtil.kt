@@ -4,6 +4,7 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.BaseColumns
 import android.provider.MediaStore
@@ -31,6 +32,13 @@ import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.withContext
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
+import org.jaudiotagger.tag.Tag
+import org.jaudiotagger.tag.TagField
+import org.jaudiotagger.tag.id3.AbstractID3v2Frame
+import org.jaudiotagger.tag.id3.framebody.FrameBodyUSLT
+import org.jaudiotagger.tag.vorbiscomment.VorbisCommentFieldKey
+import org.jaudiotagger.tag.vorbiscomment.VorbisCommentTag
+import timber.log.Timber
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.get
 import java.io.File
@@ -143,16 +151,9 @@ object MusicUtil : KoinComponent {
     }
 
     fun getLyrics(song: Song): String? {
-        var lyrics: String? = "No lyrics found"
         val file = File(song.data)
-        try {
-            lyrics = AudioFileIO.read(file).tagOrCreateDefault.getFirst(FieldKey.LYRICS)
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-        if (lyrics == null || lyrics.trim { it <= ' ' }.isEmpty() || AbsSynchronizedLyrics
-                .isSynchronized(lyrics)
-        ) {
+        var lyrics = readNativeLyrics(file) ?: readJAudioTaggerLyrics(file)
+        if (lyrics.isNullOrBlank()) {
             val dir = file.absoluteFile.parentFile
             if (dir != null && dir.exists() && dir.isDirectory) {
                 val format = ".*%s.*\\.(lrc|txt)"
@@ -201,7 +202,105 @@ object MusicUtil : KoinComponent {
                 }
             }
         }
-        return lyrics
+        return lyrics ?: NO_LYRICS_FOUND
+    }
+
+    private fun readNativeLyrics(file: File): String? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            MediaMetadataRetriever::class.java.fields.asSequence()
+                .filter { it.type == Int::class.javaPrimitiveType && it.name.contains("LYRIC", true) }
+                .mapNotNull { field ->
+                    runCatching { retriever.extractMetadata(field.getInt(null)) }.getOrNull()
+                }
+                .firstNotNullOfOrNull { it.embeddedLyricsOrNull() }
+        } catch (error: Throwable) {
+            Timber.d(error, "Native metadata lyrics read failed for %s", file.absolutePath)
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun readJAudioTaggerLyrics(file: File): String? {
+        return try {
+            val tag = AudioFileIO.read(file).tag ?: return null
+            sequenceOf(
+                runCatching { tag.getFirst(FieldKey.LYRICS) }.getOrNull(),
+                readVorbisLyrics(tag),
+                readUsltLyrics(tag),
+                readRawLyricsField(tag)
+            ).firstNotNullOfOrNull { it.embeddedLyricsOrNull() }
+        } catch (error: Throwable) {
+            Timber.d(error, "jaudiotagger lyrics read failed for %s", file.absolutePath)
+            null
+        }
+    }
+
+    private fun readVorbisLyrics(tag: Tag): String? {
+        return (tag as? VorbisCommentTag)?.let {
+            runCatching { it.getFirst(VorbisCommentFieldKey.LYRICS) }.getOrNull()
+        }
+    }
+
+    private fun readUsltLyrics(tag: Tag): String? {
+        val fields = tag.fields
+        while (fields.hasNext()) {
+            val field = fields.next()
+            if (field.id.equals(ID3_USLT_FRAME_ID, ignoreCase = true)) {
+                field.usltLyricsOrNull()?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun readRawLyricsField(tag: Tag): String? {
+        val fields = tag.fields
+        while (fields.hasNext()) {
+            val field = fields.next()
+            if (field.id.equals(VORBIS_LYRICS_FIELD_ID, ignoreCase = true)) {
+                field.toString().substringAfter('=').takeIf { it != field.toString() }?.let {
+                    return it
+                }
+            }
+        }
+        return null
+    }
+
+    private fun TagField.usltLyricsOrNull(): String? {
+        val frame = this as? AbstractID3v2Frame ?: return null
+        val body = runCatching {
+            frame.javaClass.methods.firstOrNull {
+                it.name == "getBody" && it.parameterTypes.isEmpty()
+            }?.invoke(frame)
+        }.getOrNull()
+        return when (body) {
+            is FrameBodyUSLT -> body.lyric
+            else -> body?.javaClass?.methods
+                ?.firstOrNull { it.name == "getLyric" && it.parameterTypes.isEmpty() }
+                ?.let { runCatching { it.invoke(body) as? String }.getOrNull() }
+        }
+    }
+
+    private fun String?.embeddedLyricsOrNull(): String? {
+        val lyrics = this
+            ?.replace("\u0000", "")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(NO_LYRICS_FOUND, ignoreCase = true) }
+            ?: return null
+        return if (AbsSynchronizedLyrics.isSynchronized(lyrics)) {
+            stripLrcTimestamps(lyrics).takeIf(String::isNotBlank)
+        } else {
+            lyrics
+        }
+    }
+
+    private fun stripLrcTimestamps(lyrics: String): String {
+        return lyrics.lineSequence()
+            .map { line -> LRC_TIMESTAMP_PATTERN.replace(line, "").trim() }
+            .filter(String::isNotBlank)
+            .joinToString(separator = "\n")
     }
 
     @JvmStatic
@@ -514,4 +613,10 @@ object MusicUtil : KoinComponent {
     fun songByGenre(genreId: Long): Song {
         return repository.getSongByGenre(genreId)
     }
+
+    private const val NO_LYRICS_FOUND = "No lyrics found"
+    private const val ID3_USLT_FRAME_ID = "USLT"
+    private const val VORBIS_LYRICS_FIELD_ID = "LYRICS"
+    private val LRC_TIMESTAMP_PATTERN =
+        Regex("""\[[0-9]{1,2}:[0-9]{2}(?:[.:][0-9]{1,3})?]""")
 }

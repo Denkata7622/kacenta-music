@@ -317,8 +317,26 @@ object PreferenceUtil {
 
     val isAdaptiveColor
         get() = sharedPreferences.getBoolean(
-            ADAPTIVE_COLOR_APP, false
+            ADAPTIVE_COLOR_APP, true
         )
+
+    val isBitPerfectUsbEnabled
+        get() = sharedPreferences.getBoolean(BIT_PERFECT_USB, false)
+
+    val isReplayGainEnabled
+        get() = sharedPreferences.getBoolean(REPLAY_GAIN, false)
+
+    val isForceSoftwareDecoderEnabled
+        get() = sharedPreferences.getBoolean(FORCE_SOFTWARE_DECODER, false)
+
+    val isAutomaticReplayGainAnalysisEnabled
+        get() = sharedPreferences.getBoolean(AUTO_ANALYZE_REPLAY_GAIN, true)
+
+    val isLyricsCacheEnabled
+        get() = sharedPreferences.getBoolean(CACHE_LYRICS, true)
+
+    val isLocalLrcEnabled
+        get() = sharedPreferences.getBoolean(USE_LRC_FILES, true)
 
     val isFullScreenMode
         get() = sharedPreferences.getBoolean(

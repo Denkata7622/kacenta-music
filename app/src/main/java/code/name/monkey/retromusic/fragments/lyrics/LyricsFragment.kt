@@ -25,6 +25,9 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.fragment.findNavController
 import androidx.transition.Fade
 import code.name.monkey.appthemehelper.common.ATHToolbarActivity
@@ -33,6 +36,7 @@ import code.name.monkey.appthemehelper.util.VersionUtils
 import code.name.monkey.retromusic.R
 import code.name.monkey.retromusic.activities.tageditor.TagWriter
 import code.name.monkey.retromusic.databinding.FragmentLyricsBinding
+import code.name.monkey.retromusic.db.LyricsEntity
 import code.name.monkey.retromusic.extensions.accentColor
 import code.name.monkey.retromusic.extensions.materialDialog
 import code.name.monkey.retromusic.extensions.openUrl
@@ -41,14 +45,18 @@ import code.name.monkey.retromusic.fragments.base.AbsMainActivityFragment
 import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.helper.MusicProgressViewUpdateHelper
 import code.name.monkey.retromusic.lyrics.LrcView
+import code.name.monkey.retromusic.lyrics.LyricsViewModel
 import code.name.monkey.retromusic.model.AudioTagInfo
 import code.name.monkey.retromusic.model.Song
 import code.name.monkey.retromusic.util.FileUtils
 import code.name.monkey.retromusic.util.LyricUtil
 import code.name.monkey.retromusic.util.UriUtil
 import com.afollestad.materialdialogs.input.input
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.androidx.viewmodel.ext.android.viewModel
 import org.jaudiotagger.audio.AudioFileIO
 import org.jaudiotagger.tag.FieldKey
 import java.io.File
@@ -68,7 +76,9 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
 
     private lateinit var cacheFile: File
     private var syncedLyrics: String = ""
+    private var editedNormalLyrics: String = ""
     private lateinit var syncedFileUri: Uri
+    private val lyricsViewModel: LyricsViewModel by viewModel()
 
     private var lyricsType: LyricsType = LyricsType.NORMAL_LYRICS
 
@@ -109,9 +119,10 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
         enterTransition = Fade()
         exitTransition = Fade()
         _binding = FragmentLyricsBinding.bind(view)
-        updateHelper = MusicProgressViewUpdateHelper(this, 500, 1000)
+        updateHelper = MusicProgressViewUpdateHelper(this, 200, 200)
         updateTitleSong()
         setupLyricsView()
+        observeLyrics()
         loadLyrics()
 
         setupWakelock()
@@ -129,6 +140,31 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                 MusicPlayerRemote.seekTo(it.toInt())
                 return@OnPlayClickListener true
             })
+        }
+    }
+
+    private fun observeLyrics() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                lyricsViewModel.lyrics.collectLatest(::renderLyrics)
+            }
+        }
+    }
+
+    private fun renderLyrics(entity: LyricsEntity?) {
+        if (entity?.synchronized == true) {
+            lyricsType = LyricsType.SYNCED_LYRICS
+            binding.normalLyrics.isVisible = false
+            binding.noLyricsFound.isVisible = false
+            binding.lyricsView.isVisible = true
+            binding.lyricsView.loadLrc(entity.content)
+        } else {
+            val content = entity?.content.orEmpty()
+            lyricsType = LyricsType.NORMAL_LYRICS
+            binding.lyricsView.isVisible = false
+            binding.normalLyrics.isVisible = content.isNotBlank()
+            binding.noLyricsFound.isVisible = content.isBlank()
+            binding.normalLyrics.text = content
         }
     }
 
@@ -214,9 +250,10 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                 prefill = content,
                 inputType = InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_CLASS_TEXT
             ) { _, input ->
+                editedNormalLyrics = input.toString()
                 val fieldKeyValueMap = EnumMap<FieldKey, String>(FieldKey::class.java)
                 fieldKeyValueMap[FieldKey.LYRICS] = input.toString()
-                GlobalScope.launch {
+                viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                     if (VersionUtils.hasR()) {
                         cacheFile = TagWriter.writeTagsToFilesR(
                             requireContext(), AudioTagInfo(
@@ -229,9 +266,11 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                                 listOf(song.uri)
                             )
 
-                        normalLyricsLauncher.launch(
-                            IntentSenderRequest.Builder(pendingIntent).build()
-                        )
+                        withContext(Dispatchers.Main) {
+                            normalLyricsLauncher.launch(
+                                IntentSenderRequest.Builder(pendingIntent).build()
+                            )
+                        }
                     } else {
                         TagWriter.writeTagsToFiles(
                             requireContext(), AudioTagInfo(
@@ -242,7 +281,7 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                 }
             }
             positiveButton(res = R.string.save) {
-                loadNormalLyrics()
+                lyricsViewModel.saveEdited(song, editedNormalLyrics, false)
             }
             negativeButton(res = android.R.string.cancel)
         }
@@ -261,8 +300,8 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                 prefill = content,
                 inputType = InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_CLASS_TEXT
             ) { _, input ->
+                syncedLyrics = input.toString()
                 if (VersionUtils.hasR()) {
-                    syncedLyrics = input.toString()
                     val lrcFile = LyricUtil.getSyncedLyricsFile(song)
                     if (lrcFile?.exists() == true) {
                         syncedFileUri =
@@ -272,13 +311,11 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                                 requireContext().contentResolver,
                                 listOf(syncedFileUri)
                             )
-                        editSyncedLyricsLauncher.launch(
-                            IntentSenderRequest.Builder(pendingIntent).build()
-                        )
+                        editSyncedLyricsLauncher.launch(IntentSenderRequest.Builder(pendingIntent).build())
                     } else {
                         val fieldKeyValueMap = EnumMap<FieldKey, String>(FieldKey::class.java)
                         fieldKeyValueMap[FieldKey.LYRICS] = input.toString()
-                        GlobalScope.launch {
+                        viewLifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
                             cacheFile = TagWriter.writeTagsToFilesR(
                                 requireContext(),
                                 AudioTagInfo(listOf(song.data), fieldKeyValueMap, null)
@@ -288,9 +325,11 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                                 listOf(song.uri)
                             )
 
-                            normalLyricsLauncher.launch(
-                                IntentSenderRequest.Builder(pendingIntent).build()
-                            )
+                            withContext(Dispatchers.Main) {
+                                normalLyricsLauncher.launch(
+                                    IntentSenderRequest.Builder(pendingIntent).build()
+                                )
+                            }
                         }
                     }
                 } else {
@@ -298,55 +337,14 @@ class LyricsFragment : AbsMainActivityFragment(R.layout.fragment_lyrics),
                 }
             }
             positiveButton(res = R.string.save) {
-                loadLRCLyrics()
+                lyricsViewModel.saveEdited(song, syncedLyrics, true)
             }
             negativeButton(res = android.R.string.cancel)
         }
     }
 
-    private fun loadNormalLyrics() {
-        val file = File(song.data)
-        val lyrics = try {
-            AudioFileIO.read(file).tagOrCreateDefault.getFirst(FieldKey.LYRICS)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            ""
-        }
-        binding.normalLyrics.isVisible = !lyrics.isNullOrEmpty()
-        binding.noLyricsFound.isVisible = lyrics.isNullOrEmpty()
-        binding.normalLyrics.text = lyrics
-    }
-
-    /**
-     * @return success
-     */
-    private fun loadLRCLyrics(): Boolean {
-        val lrcFile = LyricUtil.getSyncedLyricsFile(song)
-        if (lrcFile != null) {
-            binding.lyricsView.loadLrc(lrcFile)
-        } else {
-            val embeddedLyrics = LyricUtil.getEmbeddedSyncedLyrics(song.data)
-            if (embeddedLyrics != null) {
-                binding.lyricsView.loadLrc(embeddedLyrics)
-            } else {
-                binding.lyricsView.setLabel(getString(R.string.empty))
-                return false
-            }
-        }
-        return true
-    }
-
     private fun loadLyrics() {
-        lyricsType = if (!loadLRCLyrics()) {
-            binding.lyricsView.isVisible = false
-            loadNormalLyrics()
-            LyricsType.NORMAL_LYRICS
-        } else {
-            binding.normalLyrics.isVisible = false
-            binding.noLyricsFound.isVisible = false
-            binding.lyricsView.isVisible = true
-            LyricsType.SYNCED_LYRICS
-        }
+        lyricsViewModel.load(song)
     }
 
     override fun onResume() {

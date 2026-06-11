@@ -290,8 +290,9 @@ class CirclePlayerFragment : AbsPlayerFragment(R.layout.fragment_circle_player),
     private fun setUpProgressSlider() {
         binding.progressSlider.applyColor(accentColor())
         val progressSlider = binding.progressSlider
+        progressSlider.isEnabled = MusicPlayerRemote.isCurrentTrackSeekable
         progressSlider.addOnChangeListener(Slider.OnChangeListener { _, value, fromUser ->
-            if (fromUser) {
+            if (fromUser && MusicPlayerRemote.isCurrentTrackSeekable) {
                 onUpdateProgressViews(
                     value.toInt(),
                     MusicPlayerRemote.songDurationMillis
@@ -306,7 +307,9 @@ class CirclePlayerFragment : AbsPlayerFragment(R.layout.fragment_circle_player),
 
             override fun onStopTrackingTouch(slider: Slider) {
                 isSeeking = false
-                MusicPlayerRemote.seekTo(slider.value.toInt())
+                if (MusicPlayerRemote.isCurrentTrackSeekable) {
+                    MusicPlayerRemote.seekTo(slider.value.toInt())
+                }
                 progressViewUpdateHelper.start()
             }
         })
@@ -314,6 +317,7 @@ class CirclePlayerFragment : AbsPlayerFragment(R.layout.fragment_circle_player),
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
         val progressSlider = binding.progressSlider
+        progressSlider.isEnabled = MusicPlayerRemote.isCurrentTrackSeekable
         progressSlider.valueTo = total.toFloat()
 
         progressSlider.valueTo = total.toFloat()

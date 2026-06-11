@@ -52,6 +52,9 @@ import code.name.monkey.retromusic.activities.LockScreenActivity
 import code.name.monkey.retromusic.appwidgets.*
 import code.name.monkey.retromusic.auto.AutoMediaIDHelper
 import code.name.monkey.retromusic.auto.AutoMusicProvider
+import code.name.monkey.retromusic.audio.bitperfect.BitPerfectManager
+import code.name.monkey.retromusic.audio.bitperfect.BitPerfectStatus
+import code.name.monkey.retromusic.audio.SamsungAudioGuide
 import code.name.monkey.retromusic.extensions.showToast
 import code.name.monkey.retromusic.extensions.toMediaSessionQueue
 import code.name.monkey.retromusic.extensions.uri
@@ -65,14 +68,22 @@ import code.name.monkey.retromusic.model.smartplaylist.AbsSmartPlaylist
 import code.name.monkey.retromusic.providers.HistoryStore
 import code.name.monkey.retromusic.providers.MusicPlaybackQueueStore
 import code.name.monkey.retromusic.providers.SongPlayCountStore
+import code.name.monkey.retromusic.replaygain.ReplayGainEntity
+import code.name.monkey.retromusic.replaygain.ReplayGainRepository
+import code.name.monkey.retromusic.replaygain.ReplayGainScheduler
+import code.name.monkey.retromusic.repository.SongRepository
 import code.name.monkey.retromusic.service.notification.PlayingNotification
 import code.name.monkey.retromusic.service.notification.PlayingNotificationClassic
 import code.name.monkey.retromusic.service.notification.PlayingNotificationImpl24
 import code.name.monkey.retromusic.service.playback.Playback
 import code.name.monkey.retromusic.service.playback.Playback.PlaybackCallbacks
+import code.name.monkey.retromusic.service.playback.PlaybackAudioFormat
+import code.name.monkey.retromusic.service.playback.AudioProcessingPolicy
+import code.name.monkey.retromusic.service.playback.PlaybackTrackConfiguration
 import code.name.monkey.retromusic.util.MusicUtil
 import code.name.monkey.retromusic.util.MusicUtil.toggleFavorite
 import code.name.monkey.retromusic.util.PackageValidator
+import code.name.monkey.retromusic.util.PreferenceUtil
 import code.name.monkey.retromusic.util.PreferenceUtil.crossFadeDuration
 import code.name.monkey.retromusic.util.PreferenceUtil.isAlbumArtOnLockScreen
 import code.name.monkey.retromusic.util.PreferenceUtil.isBluetoothSpeaker
@@ -118,9 +129,21 @@ class MusicService : MediaBrowserServiceCompat(),
 
     private var mPackageValidator: PackageValidator? = null
     private val mMusicProvider = get<AutoMusicProvider>(AutoMusicProvider::class.java)
+    private val replayGainRepository = get<ReplayGainRepository>(ReplayGainRepository::class.java)
+    private val replayGainScheduler = get<ReplayGainScheduler>(ReplayGainScheduler::class.java)
+    private val bitPerfectManager = get<BitPerfectManager>(BitPerfectManager::class.java)
+    private val audioProcessingPolicy = get<AudioProcessingPolicy>(AudioProcessingPolicy::class.java)
+    private val songRepository = get<SongRepository>(SongRepository::class.java)
+    private val queuePreferences by lazy { PlaybackQueuePreferences(this, songRepository) }
     private lateinit var storage: PersistentStorage
     private var trackEndedByCrossfade = false
     private val serviceScope = CoroutineScope(Job() + Main)
+    private var replayGainObservationJob: Job? = null
+    private var openCurrentJob: Job? = null
+    private var prepareNextJob: Job? = null
+    private var openRequestGeneration = 0L
+    private var prepareNextGeneration = 0L
+    private var queueSaveGeneration = 0L
 
     @JvmField
     var position = -1
@@ -286,6 +309,11 @@ class MusicService : MediaBrowserServiceCompat(),
 
         playbackManager = PlaybackManager(this)
         playbackManager.setCallbacks(this)
+        bitPerfectManager.setActiveDeviceDisconnectedListener {
+            val progress = songProgressMillis.coerceAtLeast(0)
+            val wasPlaying = isPlaying
+            restorePlaybackState(wasPlaying, progress)
+        }
         setupMediaSession()
 
         uiThreadHandler = Handler(Looper.getMainLooper())
@@ -295,6 +323,7 @@ class MusicService : MediaBrowserServiceCompat(),
         sessionToken = mediaSession?.sessionToken
         notificationManager = getSystemService()
         initNotification()
+        SamsungAudioGuide.showOnce(this)
         mediaStoreObserver = MediaStoreObserver(this, playerHandler!!)
         throttledSeekHandler = ThrottledSeekHandler(this, Handler(mainLooper))
         contentResolver.registerContentObserver(
@@ -536,6 +565,12 @@ class MusicService : MediaBrowserServiceCompat(),
     val songProgressMillis: Int
         get() = playbackManager.songProgressMillis
 
+    val currentAudioFormat: PlaybackAudioFormat?
+        get() = playbackManager.playback?.currentAudioFormat
+
+    val isCurrentTrackSeekable: Boolean
+        get() = playbackManager.isCurrentTrackSeekable
+
     fun handleAndSendChangeInternal(what: String) {
         handleChangeInternal(what)
         sendChangeInternal(what)
@@ -631,7 +666,7 @@ class MusicService : MediaBrowserServiceCompat(),
     }
 
     override fun onSharedPreferenceChanged(
-        sharedPreferences: SharedPreferences, key: String,
+        sharedPreferences: SharedPreferences, key: String?,
     ) {
         when (key) {
             PLAYBACK_SPEED, PLAYBACK_PITCH -> {
@@ -649,6 +684,14 @@ class MusicService : MediaBrowserServiceCompat(),
                     playbackManager.setCrossFadeDuration(crossFadeDuration)
                 }
             }
+
+            BIT_PERFECT_USB, REPLAY_GAIN -> {
+                val progress = songProgressMillis.coerceAtLeast(0)
+                val wasPlaying = isPlaying
+                restorePlaybackState(wasPlaying, progress)
+            }
+
+            FORCE_SOFTWARE_DECODER -> switchToLocalPlayback()
 
             ALBUM_ART_ON_LOCK_SCREEN, BLURRED_ALBUM_ART -> updateMediaSessionMetaData(::updateMediaSessionPlaybackState)
             COLORED_NOTIFICATION -> {
@@ -742,6 +785,10 @@ class MusicService : MediaBrowserServiceCompat(),
         notifyChange(PLAY_STATE_CHANGED)
     }
 
+    override fun onAudioFormatChanged() {
+        sendChangeInternal(AUDIO_FORMAT_CHANGED)
+    }
+
     override fun onUnbind(intent: Intent): Boolean {
         if (!isPlaying) {
             stopSelf()
@@ -815,7 +862,7 @@ class MusicService : MediaBrowserServiceCompat(),
         // Every chromecast method needs to run on main thread or you are greeted with IllegalStateException
         // So it will use Main dispatcher
         // And by using Default dispatcher for local playback we are reduce the burden of main thread
-        serviceScope.launch(if (playbackManager.isLocalPlayback) Default else Main) {
+        serviceScope.launch(Main) {
             openTrackAndPrepareNextAt(position) { success ->
                 if (success) {
                     play()
@@ -832,8 +879,31 @@ class MusicService : MediaBrowserServiceCompat(),
     fun prepareNextImpl() {
         try {
             val nextPosition = getNextPosition(false)
-            playbackManager.setNextDataSource(getSongAt(nextPosition).uri.toString())
             this.nextPosition = nextPosition
+            val generation = ++prepareNextGeneration
+            if (bitPerfectManager.status.value is BitPerfectStatus.Active) {
+                playbackManager.configureNextTrack(null)
+                playbackManager.setNextDataSource(null)
+                return
+            }
+            val nextSong = getSongAt(nextPosition)
+            val currentSong = currentSong
+            prepareNextJob?.cancel()
+            prepareNextJob = serviceScope.launch {
+                val configuration = prepareTrackConfiguration(nextSong, false)
+                val stillNext = runCatching { getSongAt(nextPosition) }.getOrNull()
+                if (
+                    generation != prepareNextGeneration ||
+                    this@MusicService.currentSong.id != currentSong.id ||
+                    this@MusicService.currentSong.data != currentSong.data ||
+                    stillNext?.id != nextSong.id ||
+                    stillNext.data != nextSong.data
+                ) {
+                    return@launch
+                }
+                playbackManager.configureNextTrack(configuration)
+                playbackManager.setNextDataSource(nextSong.uri.toString())
+            }
         } catch (ignored: Exception) {
         }
     }
@@ -922,20 +992,25 @@ class MusicService : MediaBrowserServiceCompat(),
     private suspend fun restoreQueuesAndPositionIfNecessary() {
         if (!queuesRestored && playingQueue.isEmpty()) {
             withContext(IO) {
-                val restoredQueue =
-                    MusicPlaybackQueueStore.getInstance(this@MusicService).savedPlayingQueue
-                val restoredOriginalQueue =
-                    MusicPlaybackQueueStore.getInstance(this@MusicService).savedOriginalPlayingQueue
-                val restoredPosition =
-                    PreferenceManager.getDefaultSharedPreferences(this@MusicService).getInt(
+                val preferenceQueue = queuePreferences.restore()
+                val restoredQueue = preferenceQueue?.playingQueue
+                    ?: MusicPlaybackQueueStore.getInstance(this@MusicService).savedPlayingQueue
+                        .mapNotNull { songRepository.song(it.id).takeIf { song -> song.id != emptySong.id } }
+                val restoredOriginalQueue = preferenceQueue?.originalPlayingQueue
+                    ?: MusicPlaybackQueueStore.getInstance(this@MusicService).savedOriginalPlayingQueue
+                        .mapNotNull { songRepository.song(it.id).takeIf { song -> song.id != emptySong.id } }
+                val restoredPosition = preferenceQueue?.currentIndex
+                    ?: PreferenceManager.getDefaultSharedPreferences(this@MusicService).getInt(
                         SAVED_POSITION, -1
                     )
                 val restoredPositionInTrack =
                     PreferenceManager.getDefaultSharedPreferences(this@MusicService).getInt(
                         SAVED_POSITION_IN_TRACK, -1
                     )
-                if (restoredQueue.size > 0 && restoredQueue.size == restoredOriginalQueue.size && restoredPosition != -1) {
-                    originalPlayingQueue = ArrayList(restoredOriginalQueue)
+                if (restoredQueue.isNotEmpty() && restoredPosition in restoredQueue.indices) {
+                    originalPlayingQueue = ArrayList(
+                        restoredOriginalQueue.takeIf { it.size == restoredQueue.size } ?: restoredQueue
+                    )
                     playingQueue = ArrayList(restoredQueue)
                     position = restoredPosition
                     withContext(Main) {
@@ -956,6 +1031,7 @@ class MusicService : MediaBrowserServiceCompat(),
                     sendChangeInternal(QUEUE_CHANGED)
                     mediaSession?.setQueueTitle(getString(R.string.now_playing_queue))
                     mediaSession?.setQueue(playingQueue.toMediaSessionQueue())
+                    saveQueueSnapshot()
                 }
             }
             queuesRestored = true
@@ -975,6 +1051,10 @@ class MusicService : MediaBrowserServiceCompat(),
     @Synchronized
     fun seek(millis: Int, force: Boolean = true): Int {
         return try {
+            if (!playbackManager.isCurrentTrackSeekable) {
+                Log.w(TAG, "Ignoring seek on current non-seekable track")
+                return songProgressMillis.coerceAtLeast(0)
+            }
             val newPosition = playbackManager.seek(millis, force)
             throttledSeekHandler?.notifySeek()
             newPosition
@@ -1195,14 +1275,94 @@ class MusicService : MediaBrowserServiceCompat(),
 
     @Synchronized
     private fun openCurrent(completion: (success: Boolean) -> Unit) {
+        val song = currentSong
+        val generation = ++openRequestGeneration
         val force = if (!trackEndedByCrossfade) {
             true
         } else {
             trackEndedByCrossfade = false
             false
         }
-        playbackManager.setDataSource(currentSong, force) { success ->
-            completion(success)
+        openCurrentJob?.cancel()
+        openCurrentJob = serviceScope.launch {
+            val configuration = prepareTrackConfiguration(song, true)
+            if (
+                generation != openRequestGeneration ||
+                currentSong.id != song.id ||
+                currentSong.data != song.data
+            ) {
+                return@launch
+            }
+            playbackManager.configureCurrentTrack(configuration)
+            playbackManager.setCallbacks(this@MusicService)
+            playbackManager.setPreferredAudioDevice(
+                (bitPerfectManager.status.value as? BitPerfectStatus.Active)?.device
+            )
+            observeCurrentReplayGain(song, configuration)
+            playbackManager.setDataSource(song, force) { success ->
+                completion(success)
+            }
+        }
+    }
+
+    private suspend fun prepareTrackConfiguration(
+        song: Song,
+        activateBitPerfect: Boolean,
+    ): PlaybackTrackConfiguration {
+        val bitPerfectStatus = when {
+            !PreferenceUtil.isBitPerfectUsbEnabled -> {
+                if (activateBitPerfect) bitPerfectManager.disable()
+                BitPerfectStatus.Disabled
+            }
+            activateBitPerfect -> bitPerfectManager.activate(song)
+            else -> BitPerfectStatus.Disabled
+        }
+        val bitPerfect = bitPerfectStatus is BitPerfectStatus.Active
+        val processing = audioProcessingPolicy.resolve(
+            bitPerfectRequested = PreferenceUtil.isBitPerfectUsbEnabled,
+            bitPerfectAvailable = bitPerfect,
+            replayGainRequested = PreferenceUtil.isReplayGainEnabled,
+            crossFadeDuration = crossFadeDuration,
+            audioFadeDuration = PreferenceUtil.audioFadeDuration,
+            speed = playbackSpeed,
+            pitch = playbackPitch,
+        )
+        val replayGain = if (processing.replayGain) {
+            replayGainRepository.get(song)
+        } else null
+        if (replayGain == null && PreferenceUtil.isAutomaticReplayGainAnalysisEnabled && processing.replayGain) {
+            replayGainScheduler.enqueue(song)
+        }
+        val active = bitPerfectStatus as? BitPerfectStatus.Active
+        return PlaybackTrackConfiguration(
+            replayGainEnabled = processing.replayGain,
+            replayGainDb = replayGain?.gainDb ?: 0f,
+            truePeakDb = replayGain?.truePeakDb,
+            bitPerfect = processing.bitPerfect,
+            sampleRate = active?.sampleRate,
+            channelCount = active?.channelCount,
+        )
+    }
+
+    private fun observeCurrentReplayGain(song: Song, base: PlaybackTrackConfiguration) {
+        replayGainObservationJob?.cancel()
+        if (!PreferenceUtil.isReplayGainEnabled || base.bitPerfect) return
+        replayGainObservationJob = serviceScope.launch {
+            replayGainRepository.observe(song.id).collect { entity ->
+                if (
+                    entity?.status == ReplayGainEntity.STATUS_SUCCESS &&
+                    entity.path == song.data &&
+                    entity.songModifiedAt == song.dateModified &&
+                    currentSong.id == song.id
+                ) {
+                    playbackManager.configureCurrentTrack(
+                        base.copy(
+                            replayGainDb = entity.gainDb ?: 0f,
+                            truePeakDb = entity.truePeakDb,
+                        )
+                    )
+                }
+            }
         }
     }
 
@@ -1279,6 +1439,11 @@ class MusicService : MediaBrowserServiceCompat(),
         playerHandler?.removeCallbacksAndMessages(null)
         musicPlayerHandlerThread?.quitSafely()
         playbackManager.release()
+        replayGainObservationJob?.cancel()
+        openCurrentJob?.cancel()
+        prepareNextJob?.cancel()
+        bitPerfectManager.setActiveDeviceDisconnectedListener(null)
+        bitPerfectManager.disable()
         mediaSession?.release()
     }
 
@@ -1301,12 +1466,40 @@ class MusicService : MediaBrowserServiceCompat(),
         PreferenceManager.getDefaultSharedPreferences(this).edit {
             putInt(SAVED_POSITION, getPosition())
         }
+        saveQueueSnapshot()
     }
 
     private fun saveQueues() {
+        val playingQueueSnapshot = ArrayList(playingQueue)
+        val originalPlayingQueueSnapshot = ArrayList(originalPlayingQueue)
+        val currentPosition = getPosition()
+        val generation = ++queueSaveGeneration
         serviceScope.launch(IO) {
             MusicPlaybackQueueStore.getInstance(this@MusicService)
-                .saveQueues(playingQueue, originalPlayingQueue)
+                .saveQueues(playingQueueSnapshot, originalPlayingQueueSnapshot)
+            if (generation == queueSaveGeneration) {
+                queuePreferences.save(
+                    playingQueueSnapshot,
+                    originalPlayingQueueSnapshot,
+                    currentPosition,
+                )
+            }
+        }
+    }
+
+    private fun saveQueueSnapshot() {
+        val playingQueueSnapshot = ArrayList(playingQueue)
+        val originalPlayingQueueSnapshot = ArrayList(originalPlayingQueue)
+        val currentPosition = getPosition()
+        val generation = ++queueSaveGeneration
+        serviceScope.launch {
+            if (generation == queueSaveGeneration) {
+                queuePreferences.save(
+                    playingQueueSnapshot,
+                    originalPlayingQueueSnapshot,
+                    currentPosition,
+                )
+            }
         }
     }
 
@@ -1397,6 +1590,7 @@ class MusicService : MediaBrowserServiceCompat(),
         const val META_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.metachanged"
         const val QUEUE_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.queuechanged"
         const val PLAY_STATE_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.playstatechanged"
+        const val AUDIO_FORMAT_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.audioformatchanged"
         const val FAVORITE_STATE_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.favoritestatechanged"
         const val REPEAT_MODE_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.repeatmodechanged"
         const val SHUFFLE_MODE_CHANGED = "$RETRO_MUSIC_PACKAGE_NAME.shufflemodechanged"

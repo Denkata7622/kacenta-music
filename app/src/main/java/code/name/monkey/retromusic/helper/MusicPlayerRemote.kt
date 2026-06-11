@@ -106,6 +106,12 @@ object MusicPlayerRemote : KoinComponent {
             musicService!!.audioSessionId
         } else -1
 
+    val audioFormatDescription: String?
+        get() = musicService?.currentAudioFormat?.displayText
+
+    val isCurrentTrackSeekable: Boolean
+        get() = musicService?.isCurrentTrackSeekable ?: true
+
     val isServiceConnected: Boolean
         get() = musicService != null
 

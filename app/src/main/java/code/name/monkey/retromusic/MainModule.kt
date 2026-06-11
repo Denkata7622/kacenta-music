@@ -1,8 +1,10 @@
 package code.name.monkey.retromusic
 
 import androidx.room.Room
+import androidx.work.WorkerParameters
 import code.name.monkey.retromusic.auto.AutoMusicProvider
 import code.name.monkey.retromusic.db.MIGRATION_23_24
+import code.name.monkey.retromusic.db.MIGRATION_24_25
 import code.name.monkey.retromusic.db.RetroDatabase
 import code.name.monkey.retromusic.fragments.LibraryViewModel
 import code.name.monkey.retromusic.fragments.albums.AlbumDetailsViewModel
@@ -11,8 +13,26 @@ import code.name.monkey.retromusic.fragments.genres.GenreDetailsViewModel
 import code.name.monkey.retromusic.fragments.playlists.PlaylistDetailsViewModel
 import code.name.monkey.retromusic.model.Genre
 import code.name.monkey.retromusic.repository.*
+import code.name.monkey.retromusic.audio.bitperfect.BitPerfectManager
+import code.name.monkey.retromusic.audio.bitperfect.NativeAudioFormatResolver
+import code.name.monkey.retromusic.lyrics.LyricsRemoteDataSource
+import code.name.monkey.retromusic.lyrics.LocalLrcFinder
+import code.name.monkey.retromusic.lyrics.LyricsRepository
+import code.name.monkey.retromusic.lyrics.LyricsViewModel
+import code.name.monkey.retromusic.lyrics.NoOpLyricsRemoteDataSource
+import code.name.monkey.retromusic.lyrics.RealLyricsRepository
+import code.name.monkey.retromusic.replaygain.FfmpegReplayGainAnalyzer
+import code.name.monkey.retromusic.replaygain.LoudnormOutputParser
+import code.name.monkey.retromusic.replaygain.RealReplayGainRepository
+import code.name.monkey.retromusic.replaygain.ReplayGainRepository
+import code.name.monkey.retromusic.replaygain.ReplayGainScheduler
+import code.name.monkey.retromusic.replaygain.ReplayGainAnalyzeWorker
+import code.name.monkey.retromusic.service.playback.AudioProcessingPolicy
+import code.name.monkey.retromusic.service.playback.ExoPlayerFactory
+import code.name.monkey.retromusic.util.color.DynamicAlbumColorController
 import org.koin.android.ext.koin.androidContext
 import org.koin.androidx.viewmodel.dsl.viewModel
+import org.koin.androidx.workmanager.dsl.worker
 import org.koin.dsl.bind
 import org.koin.dsl.module
 
@@ -20,7 +40,7 @@ private val roomModule = module {
 
     single {
         Room.databaseBuilder(androidContext(), RetroDatabase::class.java, "playlist.db")
-            .addMigrations(MIGRATION_23_24)
+            .addMigrations(MIGRATION_23_24, MIGRATION_24_25)
             .build()
     }
 
@@ -34,6 +54,14 @@ private val roomModule = module {
 
     factory {
         get<RetroDatabase>().historyDao()
+    }
+
+    factory {
+        get<RetroDatabase>().lyricsDao()
+    }
+
+    factory {
+        get<RetroDatabase>().replayGainDao()
     }
 
     single {
@@ -57,8 +85,21 @@ private val mainModule = module {
     single {
         androidContext().contentResolver
     }
+    single { LoudnormOutputParser() }
+    single { FfmpegReplayGainAnalyzer(androidContext(), get()) }
+    single { ReplayGainScheduler(androidContext()) }
+    single { AudioProcessingPolicy() }
+    single { ExoPlayerFactory(androidContext()) }
+    single { NativeAudioFormatResolver(androidContext()) }
+    single { BitPerfectManager(androidContext(), get()) }
+    single { DynamicAlbumColorController() }
+    single { LocalLrcFinder() }
+    worker { (params: WorkerParameters) -> ReplayGainAnalyzeWorker(androidContext(), params) }
 }
 private val dataModule = module {
+    single { RealReplayGainRepository(get()) } bind ReplayGainRepository::class
+    single<LyricsRemoteDataSource> { NoOpLyricsRemoteDataSource }
+    single { RealLyricsRepository(get(), get(), get()) } bind LyricsRepository::class
     single {
         RealRepository(
             get(),
@@ -118,6 +159,10 @@ private val dataModule = module {
 }
 
 private val viewModules = module {
+
+    viewModel {
+        LyricsViewModel(get())
+    }
 
     viewModel {
         LibraryViewModel(get())

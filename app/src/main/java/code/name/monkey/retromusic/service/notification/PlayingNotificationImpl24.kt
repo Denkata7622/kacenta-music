@@ -107,7 +107,9 @@ class PlayingNotificationImpl24(
                 .setMediaSession(mediaSessionToken)
                 .setShowActionsInCompactView(1, 2, 3)
         )
+        setCategory(NotificationCompat.CATEGORY_SERVICE)
         setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        setOngoing(true)
     }
 
     override fun updateMetadata(song: Song, onUpdate: () -> Unit) {
@@ -177,6 +179,7 @@ class PlayingNotificationImpl24(
 
     override fun setPlaying(isPlaying: Boolean) {
         mActions[2] = buildPlayAction(isPlaying)
+        setOngoing(isPlaying)
     }
 
     override fun updateFavorite(isFavorite: Boolean) {

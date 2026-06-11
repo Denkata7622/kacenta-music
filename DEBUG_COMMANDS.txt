@@ -1,0 +1,8 @@
+# Install app
+adb install -r app-debug.apk
+
+# View logs (filter for the app)
+adb logcat -s "io.github.muntashirakon.Music.debug" | findstr /i "error fatal exception replaygain mediacodec"
+
+# Save log to file
+adb logcat -d > crash_log.txt

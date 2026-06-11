@@ -16,14 +16,25 @@ package code.name.monkey.retromusic.db
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import code.name.monkey.retromusic.replaygain.ReplayGainDao
+import code.name.monkey.retromusic.replaygain.ReplayGainEntity
 
 @Database(
-    entities = [PlaylistEntity::class, SongEntity::class, HistoryEntity::class, PlayCountEntity::class],
-    version = 24,
+    entities = [
+        PlaylistEntity::class,
+        SongEntity::class,
+        HistoryEntity::class,
+        PlayCountEntity::class,
+        LyricsEntity::class,
+        ReplayGainEntity::class,
+    ],
+    version = 25,
     exportSchema = false
 )
 abstract class RetroDatabase : RoomDatabase() {
     abstract fun playlistDao(): PlaylistDao
     abstract fun playCountDao(): PlayCountDao
     abstract fun historyDao(): HistoryDao
+    abstract fun lyricsDao(): LyricsDao
+    abstract fun replayGainDao(): ReplayGainDao
 }

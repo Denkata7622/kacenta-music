@@ -79,6 +79,7 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layout: Int) : AbsMusicServi
     private var progressAnimator: ObjectAnimator? = null
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
+        updateSeekControlsEnabled()
         if (seekBar == null) {
             progressSlider?.valueTo = total.toFloat()
 
@@ -104,6 +105,7 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layout: Int) : AbsMusicServi
     }
 
     private fun setUpProgressSlider() {
+        updateSeekControlsEnabled()
         progressSlider?.addOnChangeListener(Slider.OnChangeListener { _, value, fromUser ->
             onProgressChange(value.toInt(), fromUser)
         })
@@ -133,21 +135,33 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layout: Int) : AbsMusicServi
     }
 
     private fun onProgressChange(value: Int, fromUser: Boolean) {
-        if (fromUser) {
+        if (fromUser && MusicPlayerRemote.isCurrentTrackSeekable) {
             onUpdateProgressViews(value, MusicPlayerRemote.songDurationMillis)
         }
     }
 
     private fun onStartTrackingTouch() {
+        if (!MusicPlayerRemote.isCurrentTrackSeekable) return
         isSeeking = true
         progressViewUpdateHelper.stop()
         progressAnimator?.cancel()
     }
 
     private fun onStopTrackingTouch(value: Int) {
+        if (!MusicPlayerRemote.isCurrentTrackSeekable) {
+            isSeeking = false
+            progressViewUpdateHelper.start()
+            return
+        }
         isSeeking = false
         MusicPlayerRemote.seekTo(value)
         progressViewUpdateHelper.start()
+    }
+
+    private fun updateSeekControlsEnabled() {
+        val enabled = MusicPlayerRemote.isCurrentTrackSeekable
+        progressSlider?.isEnabled = enabled
+        seekBar?.isEnabled = enabled
     }
 
     private lateinit var progressViewUpdateHelper: MusicProgressViewUpdateHelper

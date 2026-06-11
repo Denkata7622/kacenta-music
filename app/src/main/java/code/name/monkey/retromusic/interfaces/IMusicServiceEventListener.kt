@@ -27,6 +27,8 @@ interface IMusicServiceEventListener {
 
     fun onPlayStateChanged()
 
+    fun onAudioFormatChanged() = Unit
+
     fun onRepeatModeChanged()
 
     fun onShuffleModeChanged()

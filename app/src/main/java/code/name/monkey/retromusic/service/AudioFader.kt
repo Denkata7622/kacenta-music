@@ -3,36 +3,34 @@ package code.name.monkey.retromusic.service
 import android.animation.Animator
 import android.animation.ValueAnimator
 import android.content.Context
-import android.media.MediaPlayer
 import android.provider.Settings
 import androidx.core.animation.doOnEnd
 import code.name.monkey.retromusic.service.playback.Playback
 import code.name.monkey.retromusic.util.PreferenceUtil
+import com.google.android.exoplayer2.ExoPlayer
 
 class AudioFader {
     companion object {
         fun createFadeAnimator(
             context: Context,
-            fadeInMp: MediaPlayer,
-            fadeOutMp: MediaPlayer,
+            fadeInMp: ExoPlayer,
+            fadeOutMp: ExoPlayer,
+            durationSeconds: Int,
             endAction: (animator: Animator) -> Unit, /* Code to run when Animator Ends*/
         ): Animator? {
             // Get Global animator scale
             val animScale = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
 
             // Set duration according to the global animation scale, so cross-fade actually lasts for the duration set by the user
-            val duration = (PreferenceUtil.crossFadeDuration * 1000 ) / animScale
-            if (duration == 0F) {
+            if (durationSeconds <= 0) {
                 return null
             }
+            val duration = if (animScale > 0f) (durationSeconds * 1000) / animScale else 0f
             return ValueAnimator.ofFloat(0f, 1f).apply {
                 this.duration = duration.toLong()
                 addUpdateListener { animation: ValueAnimator ->
-                    fadeInMp.setVolume(
-                        animation.animatedValue as Float, animation.animatedValue as Float
-                    )
-                    fadeOutMp.setVolume(1 - animation.animatedValue as Float,
-                        1 - animation.animatedValue as Float)
+                    fadeInMp.volume = animation.animatedValue as Float
+                    fadeOutMp.volume = 1 - animation.animatedValue as Float
                 }
                 doOnEnd {
                     endAction(it)

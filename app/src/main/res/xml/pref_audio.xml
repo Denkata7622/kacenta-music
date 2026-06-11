@@ -2,6 +2,70 @@
 <androidx.preference.PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreferenceCategory
+        android:layout="@layout/preference_category_title"
+        android:title="@string/pref_header_audio_enhancements">
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="false"
+            android:key="bit_perfect_usb"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_bit_perfect_usb"
+            android:title="@string/pref_title_bit_perfect_usb" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="false"
+            android:key="loudness_normalization"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_replay_gain"
+            android:title="@string/pref_title_replay_gain" />
+
+        <androidx.preference.SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="force_software_decoder"
+            android:summary="@string/pref_summary_force_software_decoder"
+            android:title="@string/pref_title_force_software_decoder" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="true"
+            android:key="auto_analyze_replay_gain"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_auto_analyze_replay_gain"
+            android:title="@string/pref_title_auto_analyze_replay_gain" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreference
+            android:key="analyze_library_replay_gain"
+            android:layout="@layout/list_item_view"
+            android:summary="@string/pref_summary_analyze_library_replay_gain"
+            android:title="@string/pref_title_analyze_library_replay_gain" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreference
+            android:key="cancel_replay_gain_analysis"
+            android:layout="@layout/list_item_view"
+            android:title="@string/pref_title_cancel_replay_gain_analysis" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="true"
+            android:key="adaptive_color_app"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_colored_app"
+            android:title="@string/pref_title_colored_app" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="true"
+            android:key="cache_lyrics"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_cache_lyrics"
+            android:title="@string/pref_title_cache_lyrics" />
+
+        <code.name.monkey.appthemehelper.common.prefs.supportv7.ATESwitchPreference
+            android:defaultValue="true"
+            android:key="use_lrc_files"
+            android:layout="@layout/list_item_view_switch"
+            android:summary="@string/pref_summary_use_lrc_files"
+            android:title="@string/pref_title_use_lrc_files" />
+    </code.name.monkey.appthemehelper.common.prefs.supportv7.ATEPreferenceCategory>
+
     <code.name.monkey.retromusic.preferences.DurationPreference
         android:defaultValue="0"
         android:key="audio_fade_duration"

@@ -27,6 +27,7 @@ import code.name.monkey.retromusic.helper.MusicPlayerRemote
 import code.name.monkey.retromusic.interfaces.IMusicServiceEventListener
 import code.name.monkey.retromusic.repository.RealRepository
 import code.name.monkey.retromusic.service.MusicService.Companion.FAVORITE_STATE_CHANGED
+import code.name.monkey.retromusic.service.MusicService.Companion.AUDIO_FORMAT_CHANGED
 import code.name.monkey.retromusic.service.MusicService.Companion.MEDIA_STORE_CHANGED
 import code.name.monkey.retromusic.service.MusicService.Companion.META_CHANGED
 import code.name.monkey.retromusic.service.MusicService.Companion.PLAY_STATE_CHANGED
@@ -90,6 +91,7 @@ abstract class AbsMusicServiceActivity : AbsBaseActivity(), IMusicServiceEventLi
 
             val filter = IntentFilter()
             filter.addAction(PLAY_STATE_CHANGED)
+            filter.addAction(AUDIO_FORMAT_CHANGED)
             filter.addAction(SHUFFLE_MODE_CHANGED)
             filter.addAction(REPEAT_MODE_CHANGED)
             filter.addAction(META_CHANGED)
@@ -142,6 +144,12 @@ abstract class AbsMusicServiceActivity : AbsBaseActivity(), IMusicServiceEventLi
     override fun onPlayStateChanged() {
         for (listener in mMusicServiceEventListeners) {
             listener.onPlayStateChanged()
+        }
+    }
+
+    override fun onAudioFormatChanged() {
+        for (listener in mMusicServiceEventListeners) {
+            listener.onAudioFormatChanged()
         }
     }
 
@@ -207,6 +215,7 @@ abstract class AbsMusicServiceActivity : AbsBaseActivity(), IMusicServiceEventLi
                     META_CHANGED -> activity.onPlayingMetaChanged()
                     QUEUE_CHANGED -> activity.onQueueChanged()
                     PLAY_STATE_CHANGED -> activity.onPlayStateChanged()
+                    AUDIO_FORMAT_CHANGED -> activity.onAudioFormatChanged()
                     REPEAT_MODE_CHANGED -> activity.onRepeatModeChanged()
                     SHUFFLE_MODE_CHANGED -> activity.onShuffleModeChanged()
                     MEDIA_STORE_CHANGED -> activity.onMediaStoreChanged()

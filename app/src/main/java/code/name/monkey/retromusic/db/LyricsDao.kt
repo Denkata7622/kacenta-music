@@ -1,32 +1,22 @@
-/*
- * Copyright (c) 2020 Hemanth Savarla.
- *
- * Licensed under the GNU General Public License v3
- *
- * This is free software: you can redistribute it and/or modify it
- * under the terms of the GNU General Public License as published by
- * the Free Software Foundation, either version 3 of the License, or (at your option) any later version.
- *
- * This software is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
- * without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
- * See the GNU General Public License for more details.
- *
- */
 package code.name.monkey.retromusic.db
 
-import androidx.room.*
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface LyricsDao {
-    @Query("SELECT * FROM LyricsEntity WHERE songId =:songId LIMIT 1")
-    fun lyricsWithSongId(songId: Int): LyricsEntity?
+    @Query("SELECT * FROM LyricsEntity WHERE songId = :songId LIMIT 1")
+    suspend fun lyricsWithSongId(songId: Long): LyricsEntity?
 
-    @Insert
-    fun insertLyrics(lyricsEntity: LyricsEntity)
+    @Query("SELECT * FROM LyricsEntity WHERE songId = :songId LIMIT 1")
+    fun observeLyrics(songId: Long): Flow<LyricsEntity?>
 
-    @Delete
-    fun deleteLyrics(lyricsEntity: LyricsEntity)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(lyricsEntity: LyricsEntity)
 
-    @Update
-    fun updateLyrics(lyricsEntity: LyricsEntity)
+    @Query("DELETE FROM LyricsEntity WHERE songId = :songId")
+    suspend fun delete(songId: Long)
 }

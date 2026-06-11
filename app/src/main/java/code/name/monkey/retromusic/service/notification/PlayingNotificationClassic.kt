@@ -260,6 +260,7 @@ class PlayingNotificationClassic(
     }
 
     override fun setPlaying(isPlaying: Boolean) {
+        setOngoing(isPlaying)
         getPlayPauseBitmap(isPlaying).also {
             contentView?.setImageViewBitmap(R.id.action_play_pause, it)
             bigContentView?.setImageViewBitmap(R.id.action_play_pause, it)

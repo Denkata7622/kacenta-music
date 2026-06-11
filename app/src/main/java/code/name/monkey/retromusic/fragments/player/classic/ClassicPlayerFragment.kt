@@ -416,10 +416,12 @@ class ClassicPlayerFragment : AbsPlayerFragment(R.layout.fragment_classic_player
     }
 
     private fun setUpProgressSlider() {
+        binding.playerControlsContainer.progressSlider.isEnabled =
+            MusicPlayerRemote.isCurrentTrackSeekable
         binding.playerControlsContainer.progressSlider.setOnSeekBarChangeListener(object :
             SimpleOnSeekbarChangeListener() {
             override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
+                if (fromUser && MusicPlayerRemote.isCurrentTrackSeekable) {
                     MusicPlayerRemote.seekTo(progress)
                     onUpdateProgressViews(
                         MusicPlayerRemote.songProgressMillis,

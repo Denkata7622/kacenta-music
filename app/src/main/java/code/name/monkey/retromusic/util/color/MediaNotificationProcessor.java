@@ -150,53 +150,67 @@ public class MediaNotificationProcessor {
 
   /** Processes a drawable and calculates the appropriate colors that should be used. */
   private void getMediaPalette() {
-    Bitmap bitmap;
-    if (drawable != null) {
-      // We're transforming the builder, let's make sure all baked in RemoteViews are
-      // rebuilt!
-
-      int width = drawable.getIntrinsicWidth();
-      int height = drawable.getIntrinsicHeight();
-      int area = width * height;
-      if (area > RESIZE_BITMAP_AREA) {
-        double factor = Math.sqrt((float) RESIZE_BITMAP_AREA / area);
-        width = (int) (factor * width);
-        height = (int) (factor * height);
-      }
-      bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-      Canvas canvas = new Canvas(bitmap);
-      drawable.setBounds(0, 0, width, height);
-      drawable.draw(canvas);
-
-      // for the background we only take the left side of the image to ensure
-      // a smooth transition
-      Palette.Builder paletteBuilder =
-              Palette.from(bitmap)
-                      .setRegion(0, 0, bitmap.getWidth() / 2, bitmap.getHeight())
-                      .clearFilters() // we want all colors, red / white / black ones too!
-                      .resizeBitmapArea(RESIZE_BITMAP_AREA);
-      Palette palette;
-      backgroundColor = findBackgroundColorAndFilter(drawable);
-      // we want most of the full region again, slightly shifted to the right
-      float textColorStartWidthFraction = 0.4f;
-      paletteBuilder.setRegion(
-              (int) (bitmap.getWidth() * textColorStartWidthFraction),
-              0,
-              bitmap.getWidth(),
-              bitmap.getHeight());
-      if (mFilteredBackgroundHsl != null) {
-        paletteBuilder.addFilter(
-                (rgb, hsl) -> {
-                  // at least 10 degrees hue difference
-                  float diff = Math.abs(hsl[0] - mFilteredBackgroundHsl[0]);
-                  return diff > 10 && diff < 350;
-                });
-      }
-      paletteBuilder.addFilter(mBlackWhiteFilter);
-      palette = paletteBuilder.generate();
-      int foregroundColor = selectForegroundColor(backgroundColor, palette);
-      ensureColors(backgroundColor, foregroundColor);
+    // --- ДОБАВЯМЕ ПРОВЕРКА ЗА ВАЛИДНОСТ ---
+    if (drawable == null) {
+      setDefaultColors();
+      return;
     }
+    int width = drawable.getIntrinsicWidth();
+    int height = drawable.getIntrinsicHeight();
+    if (width <= 0 || height <= 0) {
+      setDefaultColors();
+      return;
+    }
+    // --- КРАЙ НА ПРОВЕРКАТА ---
+
+    Bitmap bitmap;
+    int area = width * height;
+    if (area > RESIZE_BITMAP_AREA) {
+      double factor = Math.sqrt((float) RESIZE_BITMAP_AREA / area);
+      width = (int) (factor * width);
+      height = (int) (factor * height);
+    }
+    bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+    Canvas canvas = new Canvas(bitmap);
+    drawable.setBounds(0, 0, width, height);
+    drawable.draw(canvas);
+
+    // for the background we only take the left side of the image to ensure
+    // a smooth transition
+    Palette.Builder paletteBuilder =
+            Palette.from(bitmap)
+                    .setRegion(0, 0, bitmap.getWidth() / 2, bitmap.getHeight())
+                    .clearFilters() // we want all colors, red / white / black ones too!
+                    .resizeBitmapArea(RESIZE_BITMAP_AREA);
+    Palette palette;
+    backgroundColor = findBackgroundColorAndFilter(drawable);
+    // we want most of the full region again, slightly shifted to the right
+    float textColorStartWidthFraction = 0.4f;
+    paletteBuilder.setRegion(
+            (int) (bitmap.getWidth() * textColorStartWidthFraction),
+            0,
+            bitmap.getWidth(),
+            bitmap.getHeight());
+    if (mFilteredBackgroundHsl != null) {
+      paletteBuilder.addFilter(
+              (rgb, hsl) -> {
+                // at least 10 degrees hue difference
+                float diff = Math.abs(hsl[0] - mFilteredBackgroundHsl[0]);
+                return diff > 10 && diff < 350;
+              });
+    }
+    paletteBuilder.addFilter(mBlackWhiteFilter);
+    palette = paletteBuilder.generate();
+    int foregroundColor = selectForegroundColor(backgroundColor, palette);
+    ensureColors(backgroundColor, foregroundColor);
+  }
+
+  /** Добавяме този помощен метод */
+  private void setDefaultColors() {
+    backgroundColor = Color.WHITE;
+    primaryTextColor = Color.BLACK;
+    secondaryTextColor = Color.GRAY;
+    actionBarColor = backgroundColor;
   }
 
   private int selectForegroundColor(int backgroundColor, Palette palette) {
@@ -297,10 +311,18 @@ public class MediaNotificationProcessor {
   }
 
   public int findBackgroundColorAndFilter(Drawable drawable) {
+    if (drawable == null) {
+      mFilteredBackgroundHsl = null;
+      return Color.WHITE;
+    }
     int width = drawable.getIntrinsicWidth();
     int height = drawable.getIntrinsicHeight();
-    int area = width * height;
+    if (width <= 0 || height <= 0) {
+      mFilteredBackgroundHsl = null;
+      return Color.WHITE;
+    }
 
+    int area = width * height;
     double factor = Math.sqrt((float) RESIZE_BITMAP_AREA / area);
     width = (int) (factor * width);
     height = (int) (factor * height);

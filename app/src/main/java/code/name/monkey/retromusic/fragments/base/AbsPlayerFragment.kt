@@ -257,10 +257,16 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
 
     override fun onServiceConnected() {
         updateIsFavorite()
+        updateAudioFormat()
     }
 
     override fun onPlayingMetaChanged() {
         updateIsFavorite()
+        updateAudioFormat()
+    }
+
+    override fun onAudioFormatChanged() {
+        updateAudioFormat()
     }
 
     override fun onFavoriteStateChanged() {
@@ -331,9 +337,18 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
         }
         playerAlbumCoverFragment = whichFragment(R.id.playerAlbumCoverFragment)
         playerAlbumCoverFragment?.setCallbacks(this)
+        updateAudioFormat()
 
         if (VersionUtils.hasMarshmallow())
             view.findViewById<RelativeLayout>(R.id.statusBarShadow)?.hide()
+    }
+
+    private fun updateAudioFormat() {
+        if (!isAdded || view == null) return
+        val toolbar = playerToolbar()
+        if (toolbar != null) {
+            toolbar.subtitle = MusicPlayerRemote.audioFormatDescription
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -374,7 +389,7 @@ abstract class AbsPlayerFragment(@LayoutRes layout: Int) : AbsMusicServiceFragme
             context,
             object : GestureDetector.SimpleOnGestureListener() {
                 override fun onScroll(
-                    e1: MotionEvent,
+                    e1: MotionEvent?,
                     e2: MotionEvent,
                     distanceX: Float,
                     distanceY: Float,

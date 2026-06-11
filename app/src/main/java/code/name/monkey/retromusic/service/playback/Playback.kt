@@ -15,6 +15,7 @@
 package code.name.monkey.retromusic.service.playback
 
 import code.name.monkey.retromusic.model.Song
+import android.media.AudioDeviceInfo
 
 
 interface Playback {
@@ -25,11 +26,23 @@ interface Playback {
 
     val audioSessionId: Int
 
+    val currentAudioFormat: PlaybackAudioFormat?
+        get() = null
+
+    val isCurrentTrackSeekable: Boolean
+        get() = true
+
     fun setDataSource(
         song: Song, force: Boolean, completion: (success: Boolean) -> Unit,
     )
 
     fun setNextDataSource(path: String?)
+
+    fun configureCurrentTrack(configuration: PlaybackTrackConfiguration)
+
+    fun configureNextTrack(configuration: PlaybackTrackConfiguration?)
+
+    fun setPreferredAudioDevice(device: AudioDeviceInfo?)
 
     var callbacks: PlaybackCallbacks?
 
@@ -63,5 +76,7 @@ interface Playback {
         fun onTrackEndedWithCrossfade()
 
         fun onPlayStateChanged()
+
+        fun onAudioFormatChanged() = Unit
     }
 }

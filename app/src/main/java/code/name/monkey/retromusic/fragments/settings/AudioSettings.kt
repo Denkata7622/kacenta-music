@@ -21,18 +21,30 @@ import android.media.audiofx.AudioEffect
 import android.os.Bundle
 import androidx.core.app.ActivityCompat
 import androidx.preference.Preference
+import androidx.lifecycle.lifecycleScope
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import code.name.monkey.appthemehelper.util.VersionUtils
-import code.name.monkey.retromusic.BLUETOOTH_PLAYBACK
-import code.name.monkey.retromusic.EQUALIZER
-import code.name.monkey.retromusic.R
+import code.name.monkey.retromusic.*
 import code.name.monkey.retromusic.activities.base.AbsBaseActivity.Companion.BLUETOOTH_PERMISSION_REQUEST
+import code.name.monkey.retromusic.audio.UsbAudioRouting
+import code.name.monkey.retromusic.replaygain.ReplayGainScheduler
+import code.name.monkey.retromusic.repository.Repository
 import code.name.monkey.retromusic.util.NavigationUtil
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.koin.android.ext.android.inject
 
 /**
  * @author Hemanth S (h4h13).
  */
 
 class AudioSettings : AbsSettingsFragment() {
+    private val repository: Repository by inject()
+    private val replayGainScheduler: ReplayGainScheduler by inject()
+
     override fun invalidateSettings() {
         val eqPreference: Preference? = findPreference(EQUALIZER)
         if (!hasEqualizer()) {
@@ -64,6 +76,59 @@ class AudioSettings : AbsSettingsFragment() {
                 return@setOnPreferenceChangeListener true
             }
         }
+
+        val bitPerfectPreference: Preference? = findPreference(BIT_PERFECT_USB)
+        bitPerfectPreference?.setOnPreferenceChangeListener { _, value ->
+            if (value as Boolean) {
+                val usbRoutingDisabled = UsbAudioRouting.isAutomaticRoutingDisabled(requireContext())
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle(R.string.pref_title_bit_perfect_usb)
+                    .setMessage(
+                        if (usbRoutingDisabled) {
+                            "${getString(R.string.bit_perfect_information)}\n\n" +
+                                getString(R.string.usb_audio_routing_disabled_message)
+                        } else {
+                            getString(R.string.bit_perfect_information)
+                        }
+                    )
+                    .setPositiveButton(android.R.string.ok, null)
+                    .apply {
+                        if (usbRoutingDisabled) {
+                            setNeutralButton(R.string.open_developer_options) { _, _ ->
+                                startActivity(UsbAudioRouting.developerOptionsIntent())
+                            }
+                        }
+                    }
+                    .show()
+            }
+            setProcessingPreferencesEnabled(!value)
+            true
+        }
+        setProcessingPreferencesEnabled(bitPerfectPreference?.sharedPreferences?.getBoolean(BIT_PERFECT_USB, false) != true)
+
+        findPreference<Preference>(ANALYZE_LIBRARY_REPLAY_GAIN)?.setOnPreferenceClickListener {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val songs = withContext(Dispatchers.IO) { repository.allSongs() }
+                replayGainScheduler.enqueueLibrary(songs)
+            }
+            true
+        }
+        findPreference<Preference>(CANCEL_REPLAY_GAIN_ANALYSIS)?.setOnPreferenceClickListener {
+            replayGainScheduler.cancelAll()
+            true
+        }
+    }
+
+    private fun setProcessingPreferencesEnabled(enabled: Boolean) {
+        listOf(
+            REPLAY_GAIN,
+            AUTO_ANALYZE_REPLAY_GAIN,
+            ANALYZE_LIBRARY_REPLAY_GAIN,
+            CANCEL_REPLAY_GAIN_ANALYSIS,
+            CROSS_FADE_DURATION,
+            AUDIO_FADE_DURATION,
+            EQUALIZER,
+        ).forEach { key -> findPreference<Preference>(key)?.isEnabled = enabled }
     }
 
     private fun hasEqualizer(): Boolean {
@@ -76,5 +141,13 @@ class AudioSettings : AbsSettingsFragment() {
 
     override fun onCreatePreferences(savedInstanceState: Bundle?, rootKey: String?) {
         addPreferencesFromResource(R.xml.pref_audio)
+        WorkManager.getInstance(requireContext())
+            .getWorkInfosByTagLiveData(ReplayGainScheduler.TAG_ANALYSIS)
+            .observe(this) { infos ->
+                val running = infos.count { it.state == WorkInfo.State.RUNNING || it.state == WorkInfo.State.ENQUEUED }
+                findPreference<Preference>(ANALYZE_LIBRARY_REPLAY_GAIN)?.summary =
+                    if (running > 0) getString(R.string.replay_gain_analysis_progress, running)
+                    else getString(R.string.pref_summary_analyze_library_replay_gain)
+            }
     }
 }

@@ -122,7 +122,7 @@ class PlayerFragment : AbsPlayerFragment(R.layout.fragment_player),
 
         PreferenceManager.getDefaultSharedPreferences(requireContext())
             .registerOnSharedPreferenceChangeListener(this)
-        playerToolbar().drawAboveSystemBars()
+        playerToolbar()?.drawAboveSystemBars()
     }
 
     override fun onDestroyView() {
@@ -177,8 +177,8 @@ class PlayerFragment : AbsPlayerFragment(R.layout.fragment_player),
         updateIsFavorite()
     }
 
-    override fun playerToolbar(): Toolbar {
-        return binding.playerToolbar
+    override fun playerToolbar(): Toolbar? {
+        return if (_binding != null) binding.playerToolbar else null
     }
 
     companion object {
