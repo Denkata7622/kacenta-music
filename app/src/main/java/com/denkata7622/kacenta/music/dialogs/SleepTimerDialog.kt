@@ -129,11 +129,15 @@ class SleepTimerDialog : DialogFragment() {
                         SystemClock.elapsedRealtime() + minutes * 60 * 1000
                     PreferenceUtil.nextSleepTimerElapsedRealTime = nextSleepTimerElapsedTime.toInt()
                     val am = requireContext().getSystemService<AlarmManager>()
-                    am?.setExact(
-                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                        nextSleepTimerElapsedTime,
-                        pi
-                    )
+                    if (VersionUtils.hasS() && am?.canScheduleExactAlarms() == false) {
+                        // fall back or prompt user via ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+                    } else {
+                        am?.setExact(
+                            AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                            nextSleepTimerElapsedTime,
+                            pi
+                        )
+                    }
 
                     Toast.makeText(
                         requireContext(),
@@ -153,12 +157,12 @@ class SleepTimerDialog : DialogFragment() {
         timerDisplay.text = "$seekArcProgress min"
     }
 
-    private fun makeTimerPendingIntent(flag: Int): PendingIntent? {
+    private fun makeTimerPendingIntent(flag: Int): PendingIntent {
         return PendingIntent.getService(
             requireActivity(), 0, makeTimerIntent(), flag or if (VersionUtils.hasMarshmallow())
                 PendingIntent.FLAG_IMMUTABLE
             else 0
-        )
+        )!!
     }
 
     private fun makeTimerIntent(): Intent {

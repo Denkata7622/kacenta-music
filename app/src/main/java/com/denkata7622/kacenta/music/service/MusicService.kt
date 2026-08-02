@@ -96,12 +96,15 @@ import kotlinx.coroutines.Dispatchers.Default
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.Dispatchers.Main
 import org.koin.java.KoinJavaComponent.get
+import androidx.media3.common.util.UnstableApi
 import java.util.*
 
 
 /**
  * @author Karim Abou Zeid (kabouzeid), Andrew Neal. Modified by Prathamesh More
  */
+
+@UnstableApi
 class MusicService : MediaBrowserServiceCompat(),
     OnSharedPreferenceChangeListener, PlaybackCallbacks, OnAudioVolumeChangedListener {
     private val musicBind: IBinder = MusicBinder()
@@ -630,9 +633,8 @@ class MusicService : MediaBrowserServiceCompat(),
         }
     }
 
-    override fun onSharedPreferenceChanged(
-        sharedPreferences: SharedPreferences, key: String,
-    ) {
+    override fun onSharedPreferenceChanged(sharedPreferences: SharedPreferences?, key: String?)
+    {
         when (key) {
             PLAYBACK_SPEED, PLAYBACK_PITCH -> {
                 updateMediaSessionPlaybackState()
@@ -696,7 +698,7 @@ class MusicService : MediaBrowserServiceCompat(),
                 }
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onTrackEnded() {
@@ -723,6 +725,7 @@ class MusicService : MediaBrowserServiceCompat(),
     }
 
     override fun onTrackWentToNext() {
+        acquireWakeLock()
         if (pendingQuit || repeatMode == REPEAT_MODE_NONE && isLastTrack) {
             playbackManager.setNextDataSource(null)
             pause(false)
@@ -736,6 +739,7 @@ class MusicService : MediaBrowserServiceCompat(),
             prepareNextImpl()
             notifyChange(META_CHANGED)
         }
+        releaseWakeLock()
     }
 
     override fun onPlayStateChanged() {
@@ -811,11 +815,13 @@ class MusicService : MediaBrowserServiceCompat(),
         playSongAt(getPreviousPosition(force))
     }
 
+    // Every chromecast method needs to run on main thread or you are greeted with IllegalStateException
+    // So it will use Main dispatcher
+    // And by using Default dispatcher for local playback we are reduce the burden of main thread
     fun playSongAt(position: Int) {
-        // Every chromecast method needs to run on main thread or you are greeted with IllegalStateException
-        // So it will use Main dispatcher
-        // And by using Default dispatcher for local playback we are reduce the burden of main thread
-        serviceScope.launch(if (playbackManager.isLocalPlayback) Default else Main) {
+        serviceScope.launch(
+            if (playbackManager.isLocalPlayback && !playbackManager.requiresMainThread) Default else Main
+        ) {
             openTrackAndPrepareNextAt(position) { success ->
                 if (success) {
                     play()
@@ -1155,20 +1161,13 @@ class MusicService : MediaBrowserServiceCompat(),
 
     private fun startForegroundOrNotify() {
         if (playingNotification != null && currentSong.id != -1L) {
-            if (isForeground && !isPlaying) {
-                // This makes the notification dismissible
-                // We can't call stopForeground(false) on A12 though, which may result in crashes
-                // when we call startForeground after that e.g. when Alarm goes off,
-                if (!VersionUtils.hasS()) {
-                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_DETACH)
-                    isForeground = false
-                }
-            }
-            if (!isForeground && isPlaying) {
-                // Specify that this is a media service, if supported.
+            // Always keep the service in the foreground if there's a song
+            if (!isForeground) {
+                // Start foreground with appropriate type
                 if (VersionUtils.hasQ()) {
                     startForeground(
-                        PlayingNotification.NOTIFICATION_ID, playingNotification!!.build(),
+                        PlayingNotification.NOTIFICATION_ID,
+                        playingNotification!!.build(),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                     )
                 } else {
@@ -1179,9 +1178,10 @@ class MusicService : MediaBrowserServiceCompat(),
                 }
                 isForeground = true
             } else {
-                // If we are already in foreground just update the notification
+                // Just update the notification
                 notificationManager?.notify(
-                    PlayingNotification.NOTIFICATION_ID, playingNotification!!.build()
+                    PlayingNotification.NOTIFICATION_ID,
+                    playingNotification!!.build()
                 )
             }
         }
@@ -1355,7 +1355,7 @@ class MusicService : MediaBrowserServiceCompat(),
         val mediaButtonReceiverPendingIntent = PendingIntent.getBroadcast(
             applicationContext, 0, mediaButtonIntent,
             if (VersionUtils.hasMarshmallow()) PendingIntent.FLAG_IMMUTABLE else 0
-        )
+        )!!
         mediaSession = MediaSessionCompat(
             this,
             BuildConfig.APPLICATION_ID,

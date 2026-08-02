@@ -52,6 +52,9 @@ import com.denkata7622.kacenta.music.util.color.MediaNotificationProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.jaudiotagger.audio.AudioFileIO
+import org.jaudiotagger.tag.FieldKey
+import java.io.File
 
 class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_player_album_cover),
     ViewPager.OnPageChangeListener, MusicProgressViewUpdateHelper.Callback,
@@ -84,25 +87,57 @@ class PlayerAlbumCoverFragment : AbsMusicServiceFragment(R.layout.fragment_playe
         }
     }
 
+    private fun buildPseudoSyncedLrc(plainLyrics: String, durationMs: Int): String {
+        val lines = plainLyrics.lines().filter { it.isNotBlank() }
+        if (lines.isEmpty() || durationMs <= 0) return ""
+
+        val interval = durationMs / lines.size
+        val sb = StringBuilder()
+        lines.forEachIndexed { index, line ->
+            val timeMs = index * interval
+            val minutes = timeMs / 60000
+            val seconds = (timeMs % 60000) / 1000
+            val centis = (timeMs % 1000) / 10
+            sb.append(String.format("[%02d:%02d.%02d]%s\n", minutes, seconds, centis, line.trim()))
+        }
+        return sb.toString()
+    }
+
     private fun updateLyrics() {
         val song = MusicPlayerRemote.currentSong
         lifecycleScope.launch(Dispatchers.IO) {
             val lrcFile = LyricUtil.getSyncedLyricsFile(song)
             if (lrcFile != null) {
-                binding.lyricsView.loadLrc(lrcFile)
-            } else {
-                val embeddedLyrics = LyricUtil.getEmbeddedSyncedLyrics(song.data)
-                if (embeddedLyrics != null) {
-                    binding.lyricsView.loadLrc(embeddedLyrics)
-                } else {
-                    withContext(Dispatchers.Main) {
+                withContext(Dispatchers.Main) { binding.lyricsView.loadLrc(lrcFile) }
+                return@launch
+            }
+            val embeddedSynced = LyricUtil.getEmbeddedSyncedLyrics(song.data)
+            if (embeddedSynced != null) {
+                withContext(Dispatchers.Main) { binding.lyricsView.loadLrc(embeddedSynced) }
+                return@launch
+            }
+            val plainLyrics = try {
+                AudioFileIO.read(File(song.data)).tagOrCreateDefault.getFirst(FieldKey.LYRICS)
+            } catch (e: Exception) {
+                null
+            }
+            if (!plainLyrics.isNullOrEmpty()) {
+                val pseudoLrc = buildPseudoSyncedLrc(plainLyrics, MusicPlayerRemote.songDurationMillis)
+                withContext(Dispatchers.Main) {
+                    if (pseudoLrc.isNotEmpty()) {
+                        binding.lyricsView.loadLrc(pseudoLrc)
+                    } else {
                         binding.lyricsView.reset()
-                        binding.lyricsView.setLabel(context?.getString(R.string.no_lyrics_found))
+                        binding.lyricsView.setLabel(plainLyrics)
                     }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    binding.lyricsView.reset()
+                    binding.lyricsView.setLabel(context?.getString(R.string.no_lyrics_found))
                 }
             }
         }
-
     }
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {

@@ -21,6 +21,7 @@ import com.denkata7622.kacenta.music.service.playback.Playback
 import com.denkata7622.kacenta.music.util.PreferenceUtil.isAudioFocusEnabled
 import com.denkata7622.kacenta.music.util.PreferenceUtil.playbackPitch
 import com.denkata7622.kacenta.music.util.PreferenceUtil.playbackSpeed
+import com.denkata7622.kacenta.music.util.PreferenceUtil
 
 abstract class LocalPlayback(val context: Context) : Playback, MediaPlayer.OnErrorListener,
     MediaPlayer.OnCompletionListener {
@@ -125,15 +126,25 @@ abstract class LocalPlayback(val context: Context) : Playback, MediaPlayer.OnErr
             } else {
                 player.setDataSource(path)
             }
-            player.setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build()
-            )
-            if (VersionUtils.hasMarshmallow())
+
+            val isBitPerfect = PreferenceUtil.isBitPerfect
+
+            val audioAttributesBuilder = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+
+            if (isBitPerfect) {
+                // Hint to use hardware path (bypass resampling if supported)
+                audioAttributesBuilder.setFlags(AudioAttributes.FLAG_HW_AV_SYNC)
+                // Do NOT change the audio session – keep the default one.
+            }
+
+            player.setAudioAttributes(audioAttributesBuilder.build())
+
+            if (VersionUtils.hasMarshmallow()) {
                 player.playbackParams =
                     PlaybackParams().setSpeed(playbackSpeed).setPitch(playbackPitch)
+            }
 
             player.setOnPreparedListener {
                 player.setOnPreparedListener(null)

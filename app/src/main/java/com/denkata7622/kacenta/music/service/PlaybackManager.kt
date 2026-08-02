@@ -6,14 +6,18 @@ import android.media.audiofx.AudioEffect
 import com.denkata7622.kacenta.music.model.Song
 import com.denkata7622.kacenta.music.service.playback.Playback
 import com.denkata7622.kacenta.music.util.PreferenceUtil
+import androidx.media3.common.util.UnstableApi
 
-
+@UnstableApi
 class PlaybackManager(val context: Context) {
 
     var playback: Playback? = null
     private var playbackLocation = PlaybackLocation.LOCAL
 
     val isLocalPlayback get() = playbackLocation == PlaybackLocation.LOCAL
+
+    val requiresMainThread: Boolean
+        get() = playback is ExoPlayerPlayback
 
     val audioSessionId: Int
         get() = if (playback != null) {
@@ -47,7 +51,7 @@ class PlaybackManager(val context: Context) {
                 onNotInitialized()
             } else {
                 openAudioEffectSession()
-                if (playbackLocation == PlaybackLocation.LOCAL) {
+                if (playbackLocation == PlaybackLocation.LOCAL && playback !is ExoPlayerPlayback) {
                     if (playback is CrossFadePlayer) {
                         if (!(playback as CrossFadePlayer).isCrossFading) {
                             AudioFader.startFadeAnimator(playback!!, true)
@@ -63,13 +67,12 @@ class PlaybackManager(val context: Context) {
 
     fun pause(force: Boolean, onPause: () -> Unit) {
         if (playback != null && playback!!.isPlaying) {
-            if (force) {
+            if (force || playback is ExoPlayerPlayback) {
                 playback?.pause()
                 closeAudioEffectSession()
                 onPause()
             } else {
                 AudioFader.startFadeAnimator(playback!!, false) {
-                    //Code to run when Animator Ends
                     playback?.pause()
                     closeAudioEffectSession()
                     onPause()
@@ -101,6 +104,8 @@ class PlaybackManager(val context: Context) {
      * @return Whether switched playback
      */
     fun maybeSwitchToCrossFade(crossFadeDuration: Int): Boolean {
+        // If bit‑perfect is ON, never switch to CrossFadePlayer
+        if (PreferenceUtil.isBitPerfect) return false
         /* Switch to MultiPlayer if CrossFade duration is 0 and
                 Playback is not an instance of MultiPlayer */
         if (playback !is MultiPlayer && crossFadeDuration == 0) {
@@ -163,11 +168,16 @@ class PlaybackManager(val context: Context) {
     }
 
     private fun createLocalPlayback(): Playback {
-        // Set MultiPlayer when crossfade duration is 0 i.e. off
-        return if (PreferenceUtil.crossFadeDuration == 0) {
-            MultiPlayer(context)
-        } else {
-            CrossFadePlayer(context)
+        val isBitPerfect = PreferenceUtil.isBitPerfect
+        val crossFade = PreferenceUtil.crossFadeDuration
+
+        return when {
+            // Bit‑perfect always uses ExoPlayer (no crossfade)
+            isBitPerfect -> ExoPlayerPlayback(context)
+            // If crossfade duration > 0, use CrossFadePlayer
+            crossFade > 0 -> CrossFadePlayer(context)
+            // Otherwise, use MultiPlayer (gapless)
+            else -> MultiPlayer(context)
         }
     }
 

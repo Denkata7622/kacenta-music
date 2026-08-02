@@ -79,30 +79,30 @@ abstract class AbsPlayerControlsFragment(@LayoutRes layout: Int) : AbsMusicServi
     private var progressAnimator: ObjectAnimator? = null
 
     override fun onUpdateProgressViews(progress: Int, total: Int) {
+        // Guard against invalid total (<=0) to prevent slider range errors
+        val validTotal = if (total > 0) total else 1 // or 0, but 1 avoids division by zero
+
         if (seekBar == null) {
-            progressSlider?.valueTo = total.toFloat()
-
-            progressSlider?.value =
-                progress.toFloat().coerceIn(progressSlider?.valueFrom, progressSlider?.valueTo)
+            progressSlider?.valueTo = validTotal.toFloat()
+            val clampedProgress = progress.coerceIn(0, validTotal)
+            progressSlider?.value = clampedProgress.toFloat()
         } else {
-            seekBar?.max = total
-
+            seekBar?.max = validTotal
             if (isSeeking) {
-                seekBar?.progress = progress
+                seekBar?.progress = progress.coerceIn(0, validTotal)
             } else {
-                progressAnimator =
-                    ObjectAnimator.ofInt(seekBar, "progress", progress).apply {
-                        duration = SLIDER_ANIMATION_TIME
-                        interpolator = LinearInterpolator()
-                        start()
-                    }
-
+                progressAnimator?.cancel()
+                val targetProgress = progress.coerceIn(0, validTotal)
+                progressAnimator = ObjectAnimator.ofInt(seekBar, "progress", targetProgress).apply {
+                    duration = SLIDER_ANIMATION_TIME
+                    interpolator = LinearInterpolator()
+                    start()
+                }
             }
         }
-        songTotalTime?.text = MusicUtil.getReadableDurationString(total.toLong())
-        songCurrentProgress?.text = MusicUtil.getReadableDurationString(progress.toLong())
+        songTotalTime?.text = MusicUtil.getReadableDurationString(validTotal.toLong())
+        songCurrentProgress?.text = MusicUtil.getReadableDurationString(progress.coerceIn(0, validTotal).toLong())
     }
-
     private fun setUpProgressSlider() {
         progressSlider?.addOnChangeListener(Slider.OnChangeListener { _, value, fromUser ->
             onProgressChange(value.toInt(), fromUser)

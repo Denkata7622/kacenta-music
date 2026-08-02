@@ -25,6 +25,8 @@ import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import java.io.File
 
+// At the top (outside object)
+const val BIT_PERFECT = "bit_perfect"
 
 object PreferenceUtil {
     private val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(App.getContext())
@@ -39,6 +41,9 @@ object PreferenceUtil {
         CategoryInfo(CategoryInfo.Category.Folder, false),
         CategoryInfo(CategoryInfo.Category.Search, false)
     )
+
+    val isBitPerfect: Boolean
+        get() = sharedPreferences.getBoolean(BIT_PERFECT, false)
 
     var libraryCategory: List<CategoryInfo>
         get() {

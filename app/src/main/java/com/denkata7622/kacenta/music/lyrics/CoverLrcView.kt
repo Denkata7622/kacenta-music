@@ -103,11 +103,7 @@ class CoverLrcView @JvmOverloads constructor(
                 return super.onDown(e)
             }
 
-            override fun onScroll(
-                e1: MotionEvent,
-                e2: MotionEvent,
-                distanceX: Float,
-                distanceY: Float,
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float
             ): Boolean {
                 if (mOffset == getOffset(0) && distanceY < 0F) {
                     return super.onScroll(e1, e2, distanceX, distanceY)
@@ -123,11 +119,7 @@ class CoverLrcView @JvmOverloads constructor(
                 return super.onScroll(e1, e2, distanceX, distanceY)
             }
 
-            override fun onFling(
-                e1: MotionEvent,
-                e2: MotionEvent,
-                velocityX: Float,
-                velocityY: Float,
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, velocityX: Float, velocityY: Float
             ): Boolean {
                 if (hasLrc()) {
                     mScroller!!.fling(

@@ -54,4 +54,10 @@
         android:summary="@string/pref_summary_bluetooth_playback"
         android:title="@string/pref_title_bluetooth_playback" />
 
+    <SwitchPreferenceCompat
+        android:key="bit_perfect"
+        android:title="Bit‑perfect / Clean output"
+        android:summary="Use AAudio path, disable all effects &amp; resampling"
+        android:defaultValue="false" />
+
 </androidx.preference.PreferenceScreen>

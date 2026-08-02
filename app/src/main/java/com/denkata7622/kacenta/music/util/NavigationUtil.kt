@@ -50,6 +50,10 @@ object NavigationUtil {
     }
 
     fun openEqualizer(activity: Activity) {
+        if (PreferenceUtil.isBitPerfect) {
+            activity.showToast("Equalizer is disabled in bit‑perfect mode")
+            return
+        }
         stockEqualizer(activity)
     }
 
